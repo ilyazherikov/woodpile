@@ -64,6 +64,13 @@
       --input-bg-active: #ffffff;
       --input-border-active: #a5cffd;
       --input-unit-active: #7bb1ea;
+      --input-placeholder: #000c1466;  /* 40% of #000c14 */
+      /* dropdowns (font picker results) */
+      --dropdown-bg: #ffffff;
+      --dropdown-bg-hover: #ebf5fe;  /* highlighted option */
+      /* feedback */
+      --error-text: #c0392b;
+      --tag-text: #5aa6f2;          /* small accent labels ("Variable") */
       /* slider hover */
       --slider-track-hover: #7cb9fe;
       /* social button states */
@@ -633,7 +640,7 @@
 
     /* Upload error message */
     .error {
-      color: #c0392b;
+      color: var(--error-text);
       font-size: 12px;
       margin-top: 8px;
       line-height: 1.4;
@@ -725,6 +732,7 @@
        the empty state and moves to the top of the sidebar once a font loads. */
     .font-picker {
       --font-inset: 16px;                /* left edge shared by every label in the picker */
+      --font-chip-height: 28px;          /* chips, the filter toggle and the collapsed chip row */
       width: 100%;
     }
     /* Positioning context for the spinner, upload button and dropdown, so a
@@ -746,7 +754,7 @@
       text-overflow: ellipsis;
       transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
     }
-    .font-search::placeholder { color: #000c1466; font-weight: 400; opacity: 1; }
+    .font-search::placeholder { color: var(--input-placeholder); font-weight: 400; opacity: 1; }
     .font-search:hover {
       border-color: var(--input-border-hover);
       background: var(--input-bg-hover);
@@ -756,14 +764,14 @@
       background: var(--input-bg-active);
       outline: none;
     }
-    .font-picker.has-error .font-search { border-color: #c0392b; }
+    .font-picker.has-error .font-search { border-color: var(--error-text); }
 
     /* Shown under the field when Google Fonts can't be reached. */
     .font-notice {
       display: flex;
       flex-direction: column;
-      gap: 12px;
-      margin-top: 12px;
+      gap: var(--card-row-margin);
+      margin-top: var(--card-row-margin);
       text-align: left;
     }
     /* Error state: heading, subcaption (the app's 12/16 caption style), then the button. */
@@ -864,7 +872,7 @@
       right: 0;
       z-index: 30;
       overflow: hidden;
-      background: #ffffff;
+      background: var(--dropdown-bg);
       border: 1px solid var(--input-border-active);
       border-radius: var(--radius-input);   /* same corners as the field above it */
       box-shadow: 0 8px 24px var(--shadow-color);
@@ -887,7 +895,7 @@
       display: flex;
       flex-wrap: wrap;
       gap: 4px;
-      max-height: 28px;                  /* JS sets the open height so it can animate */
+      max-height: var(--font-chip-height); /* JS sets the open height so it can animate */
       overflow: hidden;
       transition: max-height 0.18s ease;
     }
@@ -895,8 +903,8 @@
       flex: 0 0 auto;
       display: grid;
       place-items: center;
-      width: 28px;
-      height: 28px;
+      width: var(--font-chip-height);
+      height: var(--font-chip-height);
       padding: 0;
       border: 0;
       border-radius: var(--radius-input);
@@ -914,7 +922,7 @@
     .font-chip {
       flex: 0 0 auto;
       white-space: nowrap;
-      height: 28px;
+      height: var(--font-chip-height);
       padding: 0 10px;
       border: 1px solid var(--input-border);
       border-radius: var(--radius-input);
@@ -948,7 +956,7 @@
       cursor: pointer;
       color: var(--text-main);
     }
-    .font-option[aria-selected="true"] { background: var(--seg-default-bg-hover); }
+    .font-option[aria-selected="true"] { background: var(--dropdown-bg-hover); }
     .font-option-main {
       display: flex;
       align-items: baseline;
@@ -969,7 +977,7 @@
       font-size: 11px;
       font-weight: 500;
       line-height: 16px;
-      color: #5aa6f2;
+      color: var(--tag-text);
     }
     /* Scripts the family covers, left-aligned under its name. */
     .font-option-meta {
@@ -999,9 +1007,9 @@
       position: sticky;
       top: -4px;                         /* cancels the list's 4px top padding, so rows can't show above it */
       z-index: 1;
-      background: #ffffff;
+      background: var(--dropdown-bg);
     }
-    .font-note-action { margin: 8px 0 0; }
+    .font-note-action { margin: var(--card-buttons-margin) 0 0; }
 
     /* In the sidebar the picker sits above the colour inputs. */
     #upload-control .font-picker { margin-bottom: var(--card-row-margin); }
@@ -2624,7 +2632,7 @@
     }
     fontFilterRow.querySelectorAll('.font-chip').forEach((c, i) => { c.dataset.order = i; });
     const fontFiltersToggle = document.getElementById('font-filters-toggle');
-    const CHIP_ROW_COLLAPSED = 28;   // keep in sync with .font-chip height
+    const CHIP_ROW_COLLAPSED = 28;   // keep in sync with --font-chip-height
     function setFiltersExpanded(open) {
       fontFilters.classList.toggle('is-expanded', open);
       fontFilterRow.style.maxHeight = `${open ? fontFilterRow.scrollHeight : CHIP_ROW_COLLAPSED}px`;
@@ -2984,7 +2992,9 @@
         e.preventDefault();
         if (!isOpen) { updateResults(); return; }
         const n = shownRows.length;
-        if (n) setActive((activeIdx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n);
+        // From no highlight, Down starts at the first option and Up at the last.
+        const from = activeIdx < 0 && e.key === 'ArrowUp' ? 0 : activeIdx;
+        if (n) setActive((from + (e.key === 'ArrowDown' ? 1 : -1) + n) % n);
       } else if (e.key === 'Enter') {
         if (isOpen && activeIdx >= 0) {
           e.preventDefault();
@@ -3011,6 +3021,10 @@
     fontResults.addEventListener('mousemove', (e) => {
       const li = e.target.closest('.font-option');
       if (li && Number(li.dataset.index) !== activeIdx) setActive(Number(li.dataset.index), false);
+    });
+    // The highlight follows the cursor, so it goes when the cursor leaves the list.
+    fontResults.addEventListener('mouseleave', () => {
+      if (activeIdx >= 0) setActive(-1, false);
     });
     fontFilters.addEventListener('click', (e) => {
       const chip = e.target.closest('.font-chip');
