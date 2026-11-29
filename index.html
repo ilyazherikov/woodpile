@@ -1219,6 +1219,7 @@
             <label id="bg-hex-label">Background</label>
             <div class="combined-input">
               <!-- value + swatch colour are seeded from COLOR_DEFAULTS in JS -->
+              <!--suppress HtmlFormInputWithoutLabel -->
               <input type="text" class="hex-input" id="bg-hex" data-coloris data-coloris-format="hex" aria-labelledby="bg-hex-label" />
               <button class="swatch" id="bg-swatch"></button>
             </div>
@@ -1226,6 +1227,7 @@
           <div class="combined-input-group">
             <label id="text-hex-label">Text</label>
             <div class="combined-input">
+              <!--suppress HtmlFormInputWithoutLabel -->
               <input type="text" class="hex-input" id="text-hex" data-coloris data-coloris-format="hex" aria-labelledby="text-hex-label" />
               <button class="swatch" id="text-swatch"></button>
             </div>
@@ -2820,8 +2822,6 @@
         // parses but has broken tables throws HERE, while the previously
         // loaded font is still fully intact.
         parsed.layout('x');
-        //noinspection ExceptionCaughtLocallyJS
-        if (!(parsed.unitsPerEm > 0)) throw new Error('bad font metrics');
         if (parsed.variationAxes && Object.keys(parsed.variationAxes).length) {
           const defaults = {};
           for (const [tag, ax] of Object.entries(parsed.variationAxes)) {
@@ -2833,6 +2833,8 @@
         showFontError();
         return false;
       }
+      // Unusable metrics (every layout divides by unitsPerEm).
+      if (!(parsed.unitsPerEm > 0)) { showFontError(); return false; }
 
       // If physics is running (we're on Step 2), roll the app back to Step 1
       // before applying the new font — same teardown as "Go back to text
@@ -2951,16 +2953,16 @@
     async function fetchGoogle(url) {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
+      let res;
       try {
-        const res = await fetch(url, { signal: ctrl.signal });
-        if (!res.ok) throw new GoogleFontsError('http', res.status);
-        return res;
-      } catch (err) {
-        if (err instanceof GoogleFontsError) throw err;
+        res = await fetch(url, { signal: ctrl.signal });
+      } catch {
         throw new GoogleFontsError(navigator.onLine === false ? 'offline' : 'network');
       } finally {
         clearTimeout(timer);
       }
+      if (!res.ok) throw new GoogleFontsError('http', res.status);
+      return res;
     }
     // A heading plus a one-line explanation, shared by both error spots.
     function describeFontError(err) {
@@ -3177,8 +3179,7 @@
     function passesFilters(row) {
       for (const s of fontFilter.scripts) if (!row.scriptSet.has(s)) return false;
       if (fontFilter.categories.size && row.category && !fontFilter.categories.has(row.category)) return false;
-      if (fontFilter.variable && !row.variable) return false;
-      return true;
+      return !fontFilter.variable || row.variable;
     }
     function describeFilters() {
       const parts = [];
