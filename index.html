@@ -102,6 +102,7 @@
       --section-header-margin: 8px;
       --card-padding: 16px;
       --card-row-margin: 12px;
+      --common-settings-margin: 16px;
       --card-blocks-margin: 16px;
       --card-buttons-margin: 8px;
       --input-label-margin: 12px;
@@ -129,6 +130,8 @@
       --seg-default-contents: #000c14;
       --seg-selected-bg-hover: #0882f7;
       --seg-default-bg-hover: #ebf5fe;
+      --seg-disabled-bg: #f5f5f5;
+      --seg-disabled-contents: #707070;
       --radius-segmented: 8px;
       /* gap between the two colour input columns */
       --input-row-margin: 8px;
@@ -491,6 +494,16 @@
     .seg-item.selected + .seg-item::before { display: none; }
     /* Alignment selector shares the card's row rhythm with the sliders. */
     #align-selector { margin-bottom: var(--card-row-margin); }
+    /* Fill-mode selector (top of #common-settings): 24px pattern icons. */
+    #mode-selector { margin-bottom: var(--common-settings-margin); }
+    #mode-selector .seg-item svg { width: 24px; height: 24px; }
+    /* A segment that isn't available yet (Diamond): its own grey fill
+       instead of the generic 40%-opacity disabled look. */
+    .seg-item.is-unavailable:disabled {
+      opacity: 1;
+      background: var(--seg-disabled-bg);
+      color: var(--seg-disabled-contents);
+    }
 
     /* ---- Colour settings (Background + Text). Each row pairs a hex text
        field with a square swatch; Coloris binds to the field (via its
@@ -1179,6 +1192,23 @@
            tier-specific: they enable as soon as a font loads and stay
            enabled on Step 1 and Step 2 alike. -->
       <div id="common-settings">
+        <!-- Fill mode — a global control (enabled/disabled with Tier 1).
+             Sets state.mode; shows only the active mode's shape controls
+             (.control[data-mode]) in Step 1. Diamond is not implemented yet:
+             permanently disabled, never in tier1Controls. Icons per Figma
+             (24px "pattern icon"), painted in currentColor. -->
+        <div class="segmented-control" id="mode-selector">
+          <button class="seg-item selected" data-mode="line" aria-label="Line">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="10" width="14" height="4"/></svg>
+          </button>
+          <button class="seg-item" data-mode="circle" aria-label="Circle">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="6"/></svg>
+          </button>
+          <button class="seg-item is-unavailable" data-mode="diamond" aria-label="Diamond" disabled>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="11.647,5.65 17.854,11.857 11.647,18.064 5.44,11.857"/></svg>
+          </button>
+        </div>
+
         <!-- Colour settings (Background + Text). Live: typing a hex
              or picking in Coloris recolours the canvas immediately, on both
              steps. data-coloris binds the picker to each field. -->
@@ -1255,7 +1285,8 @@
           <!-- Variable-font axis sliders are injected here at load time -->
           <div id="axes-container"></div>
 
-          <div class="control">
+          <!-- Line-mode shape controls -->
+          <div class="control" data-mode="line">
             <div class="field-row">
               <div class="label-wrap">
                 <label for="thickness">Line thickness</label>
@@ -1266,7 +1297,7 @@
             <input type="range" id="thickness" min="1" max="20" value="3" disabled aria-label="Line thickness"/>
           </div>
 
-          <div class="control">
+          <div class="control" data-mode="line">
             <div class="field-row">
               <div class="label-wrap">
                 <label for="gap">Gap</label>
@@ -1278,7 +1309,7 @@
           </div>
 
           <!-- Angle (0 = horizontal, 90 = vertical) -->
-          <div class="control">
+          <div class="control" data-mode="line">
             <div class="field-row">
               <div class="label-wrap">
                 <label for="angle">Angle</label>
@@ -1287,6 +1318,30 @@
               <input type="number" class="num-input" id="angle-val" min="0" max="180" step="1" value="0" disabled aria-label="Angle value"/>
             </div>
             <input type="range" id="angle" min="0" max="180" step="1" value="0" disabled aria-label="Pattern angle"/>
+          </div>
+
+          <!-- Circle-mode shape controls. The sliders' value attributes are
+               the defaults (read back via defaultValue on reset). -->
+          <div class="control" data-mode="circle" style="display: none">
+            <div class="field-row">
+              <div class="label-wrap">
+                <label for="circleDiameter">Diameter</label>
+                <span class="unit">px</span>
+              </div>
+              <input type="number" class="num-input" id="circleDiameter-val" min="3" max="20" step="1" value="8" disabled aria-label="Diameter value"/>
+            </div>
+            <input type="range" id="circleDiameter" min="3" max="20" step="1" value="8" disabled aria-label="Circle diameter"/>
+          </div>
+
+          <div class="control" data-mode="circle" style="display: none">
+            <div class="field-row">
+              <div class="label-wrap">
+                <label for="circleGap">Gap</label>
+                <span class="unit">px</span>
+              </div>
+              <input type="number" class="num-input" id="circleGap-val" min="0" max="10" step="1" value="3" disabled aria-label="Circle gap value"/>
+            </div>
+            <input type="range" id="circleGap" min="0" max="10" step="1" value="3" disabled aria-label="Circle gap"/>
           </div>
 
           <div class="button-group">
@@ -1459,8 +1514,8 @@
       getBodies,
       destroyPhysics,
       setBodyProperty,
-      captureState,
-      restoreState,
+      captureState as captureBodies,
+      restoreState as restoreBodies,
     } from './physics.js';
 
     // fontkit (ESM, browser-ready): parses fonts, shapes text, and —
@@ -1471,6 +1526,8 @@
 
     // ---------------- Constants ----------------
     const CURVE_STEPS = 8; // bezier flattening resolution
+    // Circle mode: overlay the raster mask, grid lines and cell centres.
+    const DEBUG_GRID = false;
 
     // Single sources of truth for the app's defaults. Initial state, the DOM
     // controls (seeded below) and "Reset settings" all derive from these, so
@@ -1497,6 +1554,9 @@
       gap: 3,
       angle: 0,          // pattern rotation in degrees (0 = horizontal)
       align: 'left',     // 'left' | 'center' | 'right' — per-line alignment
+      mode: 'line',      // fill mode: 'line' | 'circle' ('diamond' not yet)
+      diameter: null,    // circle diameter px  — seeded from the slider's
+      circleGap: null,   // circle gap px       — defaultValue (below)
       bgColor: COLOR_DEFAULTS.bg,     // canvas background (cross-step)
       textColor: COLOR_DEFAULTS.text, // pattern fill      (cross-step)
       axes: {},          // { axisTag: value } for variable fonts
@@ -1508,6 +1568,11 @@
     let fontInstance = null;    // variation-applied instance (or base font)
     let fontFaceUrl = null;     // blob URL backing the @font-face
     let currentLines = [];      // [{x,y,w,h,angle}] glyph-clipped strokes
+    let currentDots = [];       // [{x,y,r}] circle-mode dots (cell centres)
+    let fittedGlyphBoxes = [];  // circle mode: grid-fitted glyph ink boxes
+    let circleZoneLines = [];   // circle mode: zone grid-line y's (debug)
+    let circleBuiltKey = null;  // circle mode: cache key of the last build
+    let circleBuiltInst = null; //   ...and the fontInstance it was built with
     let lastGoodText = '';      // last textarea value that fit vertically
 
     // Slider id -> { value, decimals } for the physics controls. The single
@@ -1831,14 +1896,61 @@
     // font, size, axes and pattern sliders. Stores the result in
     // currentLines (drawn each frame and fed to Expand).
     function rebuildPattern() {
+      // Circle mode is cached: skip the whole rebuild (mask, dots, fitting)
+      // when none of its inputs changed since the last one.
+      const key = state.mode === 'circle' && fontInstance ? circleCacheKey() : null;
+      if (key !== null && key === circleBuiltKey && fontInstance === circleBuiltInst) return;
+
       currentLines = [];
-      if (!fontInstance) return;
+      currentDots = [];
+      fittedGlyphBoxes = [];
+      circleZoneLines = [];
+      circleMaskValid = false;
+      circleBuiltKey = null;
+      circleBuiltInst = null;
+      if (!fontInstance) { renderDotsLayer(); return; }
+      if (state.mode !== 'line' && state.mode !== 'circle') return;
+      if (key !== null) {
+        // Mark as built up front so every exit below (including "no ink")
+        // is cached too; the dots layer is repainted on all of them.
+        circleBuiltKey = key;
+        circleBuiltInst = fontInstance;
+        try { buildPattern(); } finally { renderDotsLayer(); }
+        return;
+      }
+      buildPattern();
+    }
+
+    // Everything the circle pattern depends on, except the font instance
+    // (compared by identity: it's replaced on font load and axis changes).
+    // Colours are deliberately NOT part of it: the mask is colour-free and
+    // p5.draw paints with the current colours.
+    function circleCacheKey() {
+      return JSON.stringify([
+        textInput.value, state.fontSize, state.lineHeightPct, state.align,
+        state.diameter, state.circleGap, p5Instance.width, p5Instance.height,
+      ]);
+    }
+
+    // The actual build behind rebuildPattern (state already cleared).
+    function buildPattern() {
+
+      // Circle mode works on the global grid (origin at canvas 0,0; step =
+      // diameter + gap): each baseline snaps to a grid line, and each glyph's
+      // ink box is fitted to grid lines horizontally and, via alignment
+      // zones, vertically (addLinePolygonsSnapped).
+      // Advances and the pen walk stay exact, so nothing drifts.
+      const circle = state.mode === 'circle';
+      const step = state.diameter + state.circleGap;
+      const snap = (v) => Math.round(v / step) * step;
 
       const margin = getCanvasPadding();
       const { lines, lineHeight } = layoutLines(textInput.value);
       const upm = fontInstance.unitsPerEm || font.unitsPerEm;
       const scale = state.fontSize / upm;
       const firstBaseline = margin + fontInstance.ascent * scale;
+      const zones = circle ? getZones() : null;
+      const tol = 0.03 * upm; // zone snap tolerance, font units, either side
 
       // Collect every (variation-applied) glyph contour as a polygon.
       // Each line's X origin is offset by its rendered width vs the available
@@ -1855,11 +1967,375 @@
         if (state.align === 'center') originX = margin + (availW - lineW) / 2;
         else if (state.align === 'right') originX = margin + (availW - lineW);
         if (originX < margin) originX = margin; // never offset left of the margin
-        addLinePolygons(lines[i], originX, baselineY, scale, polys);
+        if (circle) {
+          const by = snap(baselineY);
+          addLinePolygonsSnapped(lines[i], originX, by, scale, step, zones, tol, polys);
+          for (const z of zones) circleZoneLines.push(by - Math.round((z.v * scale) / step) * step);
+        } else {
+          addLinePolygons(lines[i], originX, baselineY, scale, polys);
+        }
       }
       if (!polys.length) return;
 
+      if (circle) { buildCircleMask(polys); return; }
       currentLines = linesFromPolygons(polys);
+    }
+
+    // Circle-mode twin of addLinePolygons: same fontkit run and pen walk,
+    // but each glyph's absolute x origin goes through `snap` (the baseline
+    // arrives already snapped). Advances stay exact.
+    //
+    // Horizontal grid-fitting (simple hinting): each glyph is flattened at its
+    // exact pen position, then its ink box is stretched/shifted so both edges
+    // land on grid lines. The fitted width n * step depends only on the
+    // glyph's own width, and the box stays centred where the glyph was, so a
+    // mirror-symmetric glyph stays symmetric about a grid line or cell centre
+    // and identical glyphs fit identically. The pen walk is untouched.
+    // Each fitted box is recorded in fittedGlyphBoxes (dropout tie-break,
+    // debug overlay).
+    // Then the vertical fit snaps the ink top/bottom to alignment zones (or
+    // the nearest grid line) — see the block below the horizontal remap.
+    function addLinePolygonsSnapped(text, originX, baselineY, scale, step, zones, tol, out) {
+      const run = fontInstance.layout(text);
+      let penX = 0;
+      for (let i = 0; i < run.glyphs.length; i++) {
+        const glyph = run.glyphs[i];
+        const pos = run.positions[i];
+        const gx = originX + (penX + pos.xOffset) * scale; // exact, canvas px
+        const gy = pos.yOffset;
+        penX += pos.xAdvance;
+        if (!glyph.path || !glyph.path.commands.length) continue;
+
+        const tf = (x, y) => ({
+          x: gx + x * scale,
+          y: baselineY - (gy + y) * scale,
+        });
+        const tmp = [];
+        pushGlyphPolygons(glyph.path, tf, tmp);
+        if (!tmp.length) continue;
+
+        let L = Infinity, R = -Infinity, top = Infinity, bottom = -Infinity;
+        for (const poly of tmp) {
+          for (const v of poly) {
+            if (v.x < L) L = v.x;
+            if (v.x > R) R = v.x;
+            if (v.y < top) top = v.y;
+            if (v.y > bottom) bottom = v.y;
+          }
+        }
+        const W = R - L;
+        if (!(W > 0)) { for (const poly of tmp) out.push(poly); continue; } // degenerate
+
+        const n = Math.max(1, Math.round(W / step));
+        const Lf = Math.round(((L + R) / 2 - (n * step) / 2) / step) * step;
+        const Rf = Lf + n * step;
+        const k = (n * step) / W;
+        for (const poly of tmp) {
+          for (const v of poly) v.x = Lf + (v.x - L) * k;
+        }
+
+        // Vertical fit (alignment zones). Each ink edge, in font units above
+        // the baseline, snaps to a zone's grid line when within `tol` of it
+        // (absorbing overshoot), else to the nearest grid line. Grid offsets
+        // depend only on heights, so they're identical on every line.
+        const zoneLine = (u) => baselineY - Math.round((u * scale) / step) * step;
+        const fitEdge = (px) => {
+          const u = (baselineY - px) / scale;
+          let best = null;
+          for (const z of zones) {
+            const d = Math.abs(u - z.v);
+            if (d <= tol && (best === null || d < best.d)) best = { d, v: z.v };
+          }
+          return best
+            ? { y: zoneLine(best.v), zoned: true }
+            : { y: baselineY - Math.round((baselineY - px) / step) * step, zoned: false };
+        };
+        let topF = top, bottomF = bottom;
+        const H = bottom - top;
+        if (H > 0) {
+          const t = fitEdge(top), b = fitEdge(bottom);
+          topF = t.y; bottomF = b.y;
+          if (bottomF - topF < step) {
+            // At least one cell: keep the zone-snapped edge, move the other
+            // (neither / both zoned -> keep the bottom).
+            if (t.zoned && !b.zoned) bottomF = topF + step;
+            else topF = bottomF - step;
+          }
+          const ky = (bottomF - topF) / H;
+          for (const poly of tmp) {
+            for (const v of poly) v.y = topF + (v.y - top) * ky;
+          }
+        }
+
+        for (const poly of tmp) out.push(poly);
+        fittedGlyphBoxes.push({
+          left: Lf, right: Rf, top: topF, bottom: bottomF,
+          cx: (Lf + Rf) / 2, cy: (topF + bottomF) / 2,
+        });
+      }
+    }
+
+    // ---- Alignment zones (circle-mode vertical fit) ----
+    // Heights in font units above the baseline, measured from the CURRENT
+    // fontInstance's reference glyphs so variable axes are respected; font
+    // metrics are the fallback when a glyph is missing. Cached per
+    // fontInstance, which is replaced whenever the font or axes change.
+    let zoneCache = { inst: null, zones: [] };
+    function getZones() {
+      if (zoneCache.inst === fontInstance) return zoneCache.zones;
+      const ink = (ch, edge) => {
+        const g = fontInstance.layout(ch).glyphs[0];
+        if (!g || g.id === 0 || !g.path || !g.path.commands.length) return null;
+        const bb = g.path.bbox;
+        return edge === 'top' ? bb.maxY : bb.minY;
+      };
+      const pick = (v, fb) => (v === null || !Number.isFinite(v) ? fb : v);
+      const zones = [
+        { name: 'baseline', v: 0 },
+        { name: 'xHeight', v: pick(ink('x', 'top'), fontInstance.xHeight) },
+        { name: 'capHeight', v: pick(ink('H', 'top'), fontInstance.capHeight) },
+        { name: 'ascender', v: pick(ink('d', 'top'), fontInstance.ascent) },
+        { name: 'descender', v: pick(ink('p', 'bottom'), fontInstance.descent) },
+      ].filter((z) => Number.isFinite(z.v));
+      zoneCache = { inst: fontInstance, zones };
+      return zones;
+    }
+
+    // Dropout choice between the first (left/upper, 0) and second
+    // (right/lower, 1) candidate. d1/d2 = distance from the ink midpoint to
+    // each centre. Within 1px it's a tie: ask `glyphDists()` for each
+    // candidate's distance to its glyph's centre ([g1, g2], or null when no
+    // fitted box holds the midpoint) and pick the one nearer the glyph centre,
+    // so symmetric glyphs resolve symmetrically. Still tied -> first.
+    function pickCandidate(d1, d2, glyphDists) {
+      if (Math.abs(d1 - d2) >= 1) return d2 < d1 ? 1 : 0;
+      const g = glyphDists();
+      if (g && Math.abs(g[0] - g[1]) > 1e-6) return g[1] < g[0] ? 1 : 0;
+      return 0;
+    }
+
+    // Fitted glyph box containing (x, y), or null.
+    function glyphBoxAt(x, y) {
+      for (const b of fittedGlyphBoxes) {
+        if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return b;
+      }
+      return null;
+    }
+
+    // ---- Circle-mode raster mask ----
+    // Offscreen canvas, same CSS-pixel size as the main canvas at 1 device
+    // px per CSS px. All glyph polygons go into ONE path filled with the
+    // 'nonzero' rule, so overlapping variable-font contours merge and
+    // counters (opposite winding) stay empty. Painted opaque black: only its
+    // alpha is sampled, so it never depends on the colour settings.
+    const circleMask = document.createElement('canvas');
+    const circleMaskCtx = circleMask.getContext('2d', { willReadFrequently: true });
+    let circleMaskValid = false;
+
+    function buildCircleMask(polys) {
+      // Assigning width/height also clears the canvas.
+      circleMask.width = p5Instance.width;
+      circleMask.height = p5Instance.height;
+      circleMaskCtx.fillStyle = '#000'; // only alpha is sampled
+      circleMaskCtx.beginPath();
+      for (const poly of polys) {
+        circleMaskCtx.moveTo(poly[0].x, poly[0].y);
+        for (let i = 1; i < poly.length; i++) circleMaskCtx.lineTo(poly[i].x, poly[i].y);
+        circleMaskCtx.closePath();
+      }
+      circleMaskCtx.fill('nonzero');
+      circleMaskValid = true;
+
+      // Sample the mask once: one dot per grid cell whose centre pixel is
+      // inside the fill (alpha > 127). Binary — every dot has the same r.
+      const w = circleMask.width, h = circleMask.height;
+      if (!w || !h) return;
+      const step = state.diameter + state.circleGap;
+      const r = state.diameter / 2;
+
+      // Only cells over the glyphs' bounding box, expanded by one step.
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const poly of polys) {
+        for (const v of poly) {
+          if (v.x < minX) minX = v.x;
+          if (v.x > maxX) maxX = v.x;
+          if (v.y < minY) minY = v.y;
+          if (v.y > maxY) maxY = v.y;
+        }
+      }
+      const kx0 = Math.max(0, Math.floor((minX - step) / step));
+      const kx1 = Math.floor((maxX + step) / step);
+      const ky0 = Math.max(0, Math.floor((minY - step) / step));
+      const ky1 = Math.floor((maxY + step) / step);
+
+      // Cell centres inside the canvas (exact, continuous coordinates).
+      const cols = [], rows = [];
+      for (let kx = kx0; kx <= kx1; kx++) {
+        const c = (kx + 0.5) * step;
+        if (c >= w) break;
+        cols.push({ c });
+      }
+      for (let ky = ky0; ky <= ky1; ky++) {
+        const c = (ky + 0.5) * step;
+        if (c >= h) break;
+        rows.push({ c });
+      }
+      const nR = rows.length, nC = cols.length;
+
+      const data = circleMaskCtx.getImageData(0, 0, w, h).data; // read once
+      // Mask alpha at a CONTINUOUS point, bilinear between pixel centres
+      // (pixel i's centre is i + 0.5). At a pixel centre this is exactly that
+      // pixel; on a pixel boundary it averages the two sides. Rounding to one
+      // pixel instead would bias every sample by up to 1px to one side and
+      // break mirror symmetry; this samples mirrored points identically.
+      const px = (i, j) => {
+        i = i < 0 ? 0 : i >= w ? w - 1 : i;
+        j = j < 0 ? 0 : j >= h ? h - 1 : j;
+        return data[(j * w + i) * 4 + 3];
+      };
+      const alphaAt = (x, y) => {
+        const u = x - 0.5, v = y - 0.5;
+        const i = Math.floor(u), j = Math.floor(v);
+        const fx = u - i, fy = v - j;
+        const top = px(i, j) * (1 - fx) + px(i + 1, j) * fx;
+        const bot = px(i, j + 1) * (1 - fx) + px(i + 1, j + 1) * fx;
+        return top * (1 - fy) + bot * fy;
+      };
+      const ink = (x, y) => alphaAt(x, y) > 127;
+
+      // Scan pixel centres strictly between a and b (continuous coords) along
+      // a line; returns the midpoint of the ink found (first..last ink
+      // sample), or null. inkAt(t) tests the sample at coordinate t.
+      const inkMidBetween = (a, b, inkAt) => {
+        let first = null, last = null;
+        for (let i = Math.floor(a - 0.5) + 1; i + 0.5 < b; i++) {
+          if (inkAt(i + 0.5)) { if (first === null) first = i + 0.5; last = i + 0.5; }
+        }
+        return first === null ? null : (first + last) / 2;
+      };
+
+      // Phase a: base grid from centre sampling.
+      const base = rows.map((row) => cols.map((col) => ink(col.c, row.c)));
+
+      // Phase b: TrueType-style dropout control, computed from `base` only
+      // (never from additions, so they can't cascade). For two adjacent OFF
+      // cells, scan the mask strictly between their centres; any ink means a
+      // stroke slipped between them. Turn on the cell whose centre is closer
+      // to the midpoint of the ink found; near-ties are broken towards the
+      // fitted glyph's centre (pickCandidate), then left / upper.
+      const added = rows.map(() => new Array(nC).fill(false));
+      // Horizontal pass: along each row's centre line.
+      for (let ri = 0; ri < nR; ri++) {
+        const y = rows[ri].c;
+        for (let ci = 0; ci < nC - 1; ci++) {
+          if (base[ri][ci] || base[ri][ci + 1]) continue;
+          const a = cols[ci].c, b = cols[ci + 1].c;
+          const mid = inkMidBetween(a, b, (x) => ink(x, y));
+          if (mid === null) continue;
+          const pick = pickCandidate(mid - a, b - mid, () => {
+            const box = glyphBoxAt(mid, y);
+            return box && [Math.abs(a - box.cx), Math.abs(b - box.cx)];
+          });
+          added[ri][ci + pick] = true;
+        }
+      }
+      // Vertical pass: along each column's centre line.
+      for (let ci = 0; ci < nC; ci++) {
+        const x = cols[ci].c;
+        for (let ri = 0; ri < nR - 1; ri++) {
+          if (base[ri][ci] || base[ri + 1][ci]) continue;
+          const a = rows[ri].c, b = rows[ri + 1].c;
+          const mid = inkMidBetween(a, b, (y) => ink(x, y));
+          if (mid === null) continue;
+          const pick = pickCandidate(mid - a, b - mid, () => {
+            const box = glyphBoxAt(x, mid);
+            return box && [Math.abs(a - box.cy), Math.abs(b - box.cy)];
+          });
+          added[ri + pick][ci] = true;
+        }
+      }
+
+      // Final grid = base OR added. `dropout` marks additions (debug colour).
+      for (let ri = 0; ri < nR; ri++) {
+        for (let ci = 0; ci < nC; ci++) {
+          if (base[ri][ci]) currentDots.push({ x: cols[ci].c, y: rows[ri].c, r });
+          else if (added[ri][ci]) currentDots.push({ x: cols[ci].c, y: rows[ri].c, r, dropout: true });
+        }
+      }
+    }
+
+    // ---- Circle-mode dots layer ----
+    // currentDots pre-rendered into an offscreen p5.Graphics (same size and
+    // pixelDensity as the main canvas), so a frame is one drawImage instead of
+    // thousands of p.circle calls. Repainted only after a rebuild or a text
+    // colour change.
+    let dotsLayer = null;
+    function renderDotsLayer() {
+      if (!p5Instance) return;
+      const p = p5Instance, w = p.width, h = p.height, pd = p.pixelDensity();
+      if (!dotsLayer) {
+        dotsLayer = p.createGraphics(w, h);
+        dotsLayer.pixelDensity(pd);
+        dotsLayer.elt.style.display = 'none'; // offscreen only (never shown)
+      } else if (dotsLayer.width !== w || dotsLayer.height !== h || dotsLayer.pixelDensity() !== pd) {
+        dotsLayer.pixelDensity(pd);
+        dotsLayer.resizeCanvas(w, h);
+      }
+      const g = dotsLayer;
+      g.clear();
+      if (!currentDots.length) return;
+      g.noStroke();
+      g.fill(state.textColor);
+      for (const d of currentDots) {
+        if (!(DEBUG_GRID && d.dropout)) g.circle(d.x, d.y, d.r * 2);
+      }
+      if (DEBUG_GRID) {
+        // Dropout-control additions in their own colour.
+        g.fill('rgba(20, 139, 253, 0.9)');
+        for (const d of currentDots) if (d.dropout) g.circle(d.x, d.y, d.r * 2);
+      }
+    }
+
+    // Debug overlay (DEBUG_GRID): the mask at partial opacity, the grid
+    // lines through the nodes (k * step) and a dot at every cell centre
+    // ((k + 0.5) * step). Drawn with the native context in CSS px.
+    function drawCircleDebug(p) {
+      const ctx = p.drawingContext;
+      const w = p.width, h = p.height;
+      const step = state.diameter + state.circleGap;
+      ctx.save();
+      if (circleMaskValid) {
+        ctx.globalAlpha = 0.35;
+        ctx.drawImage(circleMask, 0, 0, w, h);
+        ctx.globalAlpha = 1;
+      }
+      ctx.beginPath();
+      for (let x = 0; x <= w; x += step) { ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, h); }
+      for (let y = 0; y <= h; y += step) { ctx.moveTo(0, y + 0.5); ctx.lineTo(w, y + 0.5); }
+      ctx.strokeStyle = 'rgba(20, 139, 253, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(230, 40, 40, 0.7)';
+      for (let y = step / 2; y < h; y += step) {
+        for (let x = step / 2; x < w; x += step) ctx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
+      }
+      // Fitted glyph boxes (all four edges on grid lines after fitting).
+      ctx.strokeStyle = 'rgba(0, 160, 80, 0.45)';
+      for (const b of fittedGlyphBoxes) {
+        ctx.strokeRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
+      }
+      // Alignment-zone lines per text line, across the text block.
+      if (fittedGlyphBoxes.length && circleZoneLines.length) {
+        let x0 = Infinity, x1 = -Infinity;
+        for (const b of fittedGlyphBoxes) { x0 = Math.min(x0, b.left); x1 = Math.max(x1, b.right); }
+        ctx.beginPath();
+        for (const y of circleZoneLines) { ctx.moveTo(x0 - step, y); ctx.lineTo(x1 + step, y); }
+        ctx.strokeStyle = 'rgba(200, 120, 0, 0.5)';
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
     }
 
     // Shape one line with fontkit and append all its glyph contours (as
@@ -1946,6 +2422,26 @@
     const HISTORY_LIMIT = 50;
     let pendingSnapshot = null;
 
+    // History snapshots wrap physics.js's body snapshot with the fill mode
+    // and circle parameters. (Step-1 controls are disabled while physics
+    // runs, so today these fields never differ between snapshots; they are
+    // carried so history stays complete once other modes reach physics.)
+    function captureState() {
+      return {
+        bodies: captureBodies(),
+        mode: state.mode,
+        diameter: state.diameter,
+        circleGap: state.circleGap,
+      };
+    }
+    function restoreState(snap) {
+      if (!snap) return;
+      state.mode = snap.mode;
+      setCircleShape(snap.diameter, snap.circleGap);
+      applyModeUI();
+      restoreBodies(snap.bodies);
+    }
+
     // =========================================================
     // p5 sketch (instance mode so it cohabits with ES modules).
     // =========================================================
@@ -1980,6 +2476,13 @@
         if (!font) {
           // No font yet: the empty-state caption/button/hint live in the
           // HTML overlay, so the canvas just shows its plain background.
+          return;
+        }
+
+        if (state.mode === 'circle') {
+          // Dots are pre-rendered (renderDotsLayer); one blit per frame.
+          if (dotsLayer) p.drawingContext.drawImage(dotsLayer.elt, 0, 0, p.width, p.height);
+          if (DEBUG_GRID) drawCircleDebug(p); // overlay on top of the dots
           return;
         }
 
@@ -2114,6 +2617,15 @@
     const thicknessVal = document.getElementById('thickness-val');
     const gapVal = document.getElementById('gap-val');
     const angleVal = document.getElementById('angle-val');
+    const circleDiameterInput = document.getElementById('circleDiameter');
+    const circleGapInput = document.getElementById('circleGap');
+    const circleDiameterVal = document.getElementById('circleDiameter-val');
+    const circleGapVal = document.getElementById('circleGap-val');
+    const modeButtons = document.querySelectorAll('#mode-selector .seg-item');
+
+    // Circle params start at the sliders' HTML defaults (single source).
+    state.diameter = Number(circleDiameterInput.defaultValue);
+    state.circleGap = Number(circleGapInput.defaultValue);
 
     // Seed the size / line-height controls and the caret's CSS metrics from
     // TEXT_DEFAULTS, so those numbers live in exactly one place instead of
@@ -2152,14 +2664,22 @@
     function tier1Controls() {
       return [
         fontSizeInput, lineHeightInput, thicknessInput, gapInput, angleInput,
+        circleDiameterInput, circleGapInput,
         resetSettingsBtn, expandBtn,
         ...axesContainer.querySelectorAll('.axis-input'),
         ...document.querySelectorAll('#align-selector .seg-item'),
+        // Diamond stays permanently disabled (set in the HTML).
+        ...document.querySelectorAll('#mode-selector .seg-item:not([data-mode="diamond"])'),
       ];
     }
     function setTier1Enabled(en) {
       tier1Controls().forEach((c) => (c.disabled = !en));
+      syncExpandBtn();
       syncNumberDisabled();
+    }
+    // Go to physics only works for Line mode so far.
+    function syncExpandBtn() {
+      if (state.mode !== 'line') expandBtn.disabled = true;
     }
     function setTier2Enabled(en) {
       physicsInputs.forEach((i) => (i.disabled = !en));
@@ -2262,6 +2782,8 @@
     wireNumberInput(thicknessVal, thicknessInput);
     wireNumberInput(gapVal, gapInput);
     wireNumberInput(angleVal, angleInput);
+    wireNumberInput(circleDiameterVal, circleDiameterInput);
+    wireNumberInput(circleGapVal, circleGapInput);
     Object.keys(PHYSICS_DEFAULTS).forEach((key) => {
       wireNumberInput(document.getElementById(`${key}-val`), document.getElementById(key));
     });
@@ -3267,15 +3789,46 @@
     // thickness, gap, angle) — plus their number fields and the caret's
     // font metrics — to defaults. Shared by "Reset settings" and the
     // Clear-to-defaults path. Does NOT touch axes, text, or physics.
-    function resetTier1Params() {
+    // Line-mode shape params (thickness, gap, angle) -> defaults.
+    function resetLineShape() {
       state.thickness = 3; thicknessInput.value = '3'; thicknessVal.value = '3';
       state.gap = 3; gapInput.value = '3'; gapVal.value = '3';
       state.angle = 0; angleInput.value = '0'; angleVal.value = '0';
+      [thicknessInput, gapInput, angleInput].forEach(paintRangeFill);
+    }
+
+    // Set circle params + their sliders/number fields (no rebuild).
+    function setCircleShape(diameter, gap) {
+      state.diameter = diameter;
+      state.circleGap = gap;
+      circleDiameterInput.value = circleDiameterVal.value = String(diameter);
+      circleGapInput.value = circleGapVal.value = String(gap);
+      [circleDiameterInput, circleGapInput].forEach(paintRangeFill);
+    }
+
+    // Circle-mode shape params -> the sliders' HTML defaults.
+    function resetCircleShape() {
+      setCircleShape(
+        Number(circleDiameterInput.defaultValue),
+        Number(circleGapInput.defaultValue)
+      );
+    }
+
+    // Reflect state.mode in the switcher and show only that mode's controls.
+    function applyModeUI() {
+      modeButtons.forEach((b) => b.classList.toggle('selected', b.dataset.mode === state.mode));
+      document.querySelectorAll('.control[data-mode]').forEach((el) => {
+        el.style.display = el.dataset.mode === state.mode ? '' : 'none';
+      });
+    }
+
+    function resetTier1Params() {
+      resetLineShape();
+      resetCircleShape();
       state.align = 'left';
       document.querySelectorAll('#align-selector .seg-item')
         .forEach((b) => b.classList.toggle('selected', b.dataset.align === 'left'));
       textInput.style.textAlign = 'left';
-      [thicknessInput, gapInput, angleInput].forEach(paintRangeFill);
 
       // Font size and line height are reset THROUGH their sliders' own
       // 'input' handlers, never by assigning state directly: only the
@@ -3389,6 +3942,33 @@
       rebuildPattern();
     });
 
+    circleDiameterInput.addEventListener('input', () => {
+      state.diameter = Number(circleDiameterInput.value);
+      circleDiameterVal.value = state.diameter;
+      rebuildPattern();
+    });
+
+    circleGapInput.addEventListener('input', () => {
+      state.circleGap = Number(circleGapInput.value);
+      circleGapVal.value = state.circleGap;
+      rebuildPattern();
+    });
+
+    // ---- Fill-mode selector (Tier 1) ----
+    // Switching keeps every text parameter (size, line height, axes,
+    // alignment) and resets the newly selected mode's shape params.
+    modeButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled || btn.dataset.mode === state.mode) return;
+        state.mode = btn.dataset.mode;
+        if (state.mode === 'line') resetLineShape();
+        else if (state.mode === 'circle') resetCircleShape();
+        applyModeUI();
+        expandBtn.disabled = state.mode !== 'line';
+        rebuildPattern();
+      });
+    });
+
     // Text input: never delete already-accepted text on vertical overflow.
     // A fitting value is accepted as-is; an overflowing one (an overflowing
     // keystroke, or a large paste) is truncated to the maximum prefix that
@@ -3415,7 +3995,7 @@
     // "Go to physics" (formerly Expand): outline the glyphs into bodies and
     // hand control to Step 2.
     expandBtn.addEventListener('click', () => {
-      if (state.expanded || !font) return;
+      if (state.expanded || !font || state.mode !== 'line') return;
       rebuildPattern();
       if (!currentLines.length) return; // nothing to outline
 
@@ -3544,13 +4124,22 @@
     // canvas. Bound to BOTH 'input' (live as the user picks / types) and
     // 'change' (Coloris fires this on close), so a picked value is caught
     // reliably however Coloris dispatches it. Invalid partials are ignored.
+    // Circle mode never rebuilds for a colour: the mask is colour-free and
+    // p.draw reads bgColor each frame; a text colour only repaints the
+    // pre-rendered dots layer.
     function applyBg() {
       const v = normalizeHex(bgHex.value);
-      if (v) { state.bgColor = v; updateSelectionColor(); bgSwatch.style.background = v; rebuildPattern(); }
+      if (!v) return;
+      state.bgColor = v; updateSelectionColor(); bgSwatch.style.background = v;
+      if (state.mode !== 'circle') rebuildPattern();
     }
     function applyText() {
       const v = normalizeHex(textHex.value);
-      if (v) { state.textColor = v; textSwatch.style.background = v; rebuildPattern(); }
+      if (!v) return;
+      const changed = v !== state.textColor;
+      state.textColor = v; textSwatch.style.background = v;
+      if (state.mode !== 'circle') rebuildPattern();
+      else if (changed) renderDotsLayer();
     }
     bgHex.addEventListener('input', applyBg);
     bgHex.addEventListener('change', applyBg);
