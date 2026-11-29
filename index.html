@@ -2495,7 +2495,19 @@
       return fontIndexPromise;
     }
 
-    // Rank: exact, prefix, word-prefix, all-words-anywhere, ignoring spaces.
+    // A query names a script when it is that script's name ("arabic") or,
+    // from 3 letters on, the start of it ("ara", "chinese" matches all
+    // three Chinese subsets). Two letters would pull in every Latin font as
+    // soon as someone types "la".
+    function matchesScript(row, q) {
+      return row.scripts.some(({ slug }) => {
+        const name = normalizeName(slug);
+        return name === q || (q.length >= 3 && name.startsWith(q));
+      });
+    }
+
+    // Rank: exact, prefix, word-prefix, all-words-anywhere, ignoring spaces,
+    // then fonts that only match by a supported script's name.
     // Array.sort is stable, so ties keep Google's popularity order.
     function searchFonts(query, rows) {
       const q = normalizeName(query);
@@ -2509,10 +2521,14 @@
         else if (tokens.every((t) => row.key.includes(t))) {
           score = row.key.split(' ').some((w) => w.startsWith(tokens[0])) ? 2 : 3;
         } else if (row.compact.includes(qc)) score = 4;
+        else if (matchesScript(row, q)) score = 5;
         else continue;
         hits.push({ row, score });
       }
-      hits.sort((a, b) => a.score - b.score || a.row.name.length - b.row.name.length);
+      // Script-only matches stay in popularity order; shorter names first
+      // only makes sense when the name itself matched.
+      hits.sort((a, b) => a.score - b.score
+        || (a.score < 5 ? a.row.name.length - b.row.name.length : 0));
       return hits.map((h) => h.row);
     }
 
