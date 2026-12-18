@@ -807,6 +807,8 @@
     .font-notice[hidden] { display: none; }
     /* The .action button component, without its stacked-form bottom margin. */
     .font-notice-retry { margin: 0; }
+    /* Circle-mode FreeType failure: same heading + caption as .font-notice. */
+    .circle-error[hidden] { display: none; }
 
     .font-upload {
       position: absolute;
@@ -1330,9 +1332,9 @@
                 <label for="circleDiameter">Diameter</label>
                 <span class="unit">px</span>
               </div>
-              <input type="number" class="num-input" id="circleDiameter-val" min="3" max="20" step="1" value="8" disabled aria-label="Diameter value"/>
+              <input type="number" class="num-input" id="circleDiameter-val" min="2" max="15" step="1" value="8" disabled aria-label="Diameter value"/>
             </div>
-            <input type="range" id="circleDiameter" min="3" max="20" step="1" value="8" disabled aria-label="Circle diameter"/>
+            <input type="range" id="circleDiameter" min="2" max="15" step="1" value="8" disabled aria-label="Circle diameter"/>
           </div>
 
           <div class="control" data-mode="circle" style="display: none">
@@ -1344,6 +1346,12 @@
               <input type="number" class="num-input" id="circleGap-val" min="0" max="10" step="1" value="3" disabled aria-label="Circle gap value"/>
             </div>
             <input type="range" id="circleGap" min="0" max="10" step="1" value="3" disabled aria-label="Circle gap"/>
+          </div>
+
+          <!-- Shown in Circle mode when FreeType (the dot renderer) fails. -->
+          <div class="control circle-error" id="circle-error" data-mode="circle" role="alert" style="display: none" hidden>
+            <div class="font-error-title">Can’t render dots</div>
+            <div class="font-error-detail" id="circle-error-detail"></div>
           </div>
 
           <div class="button-group">
@@ -1383,7 +1391,9 @@
             <input type="range" id="restitution" min="0" max="1" step="0.1" value="0.3" disabled aria-label="Bounciness"/>
           </div>
 
-          <div class="control">
+          <!-- Line mode only: circles don't rotate, so friction and spin
+               have (next to) no visible effect on them. -->
+          <div class="control" data-mode="line">
             <div class="field-row">
               <div class="label-wrap">
                 <label for="friction">Surface friction</label>
@@ -1403,7 +1413,7 @@
             <input type="range" id="mouseForceScale" min="0.1" max="2.0" step="0.1" value="0.2" disabled aria-label="Cursor force"/>
           </div>
 
-          <div class="control">
+          <div class="control" data-mode="line">
             <div class="field-row">
               <div class="label-wrap">
                 <label for="spin">Spin</label>
@@ -1442,6 +1452,7 @@
           <div id="credits-popover" hidden>
             <p>Idea and realization: Ilya Zherikov, coding: Claude Code</p>
             <p>UX/UI: <a href="https://www.linkedin.com/in/bmbl/" target="_blank" rel="noopener">Artyom Rusakov</a></p>
+            <p>Dot rendering: <a href="https://freetype.org" target="_blank" rel="noopener">FreeType</a></p>
             <p>Valuable feedback: <a href="https://www.mishagusev.pro/" target="_blank" rel="noopener">Misha Gusev</a>, <a href="https://www.instagram.com/nikitakanarev/" target="_blank" rel="noopener">Nikita Kanarev</a>, <a href="https://www.instagram.com/mityavilson/" target="_blank" rel="noopener">Mitya Vilson</a></p>
           </div>
         </div>
@@ -1528,15 +1539,9 @@
 
     // ---------------- Constants ----------------
     const CURVE_STEPS = 8; // bezier flattening resolution
-    // Circle mode: overlay the raster mask, grid lines and cell centres.
-    const DEBUG_GRID = true;
-    // Circle mode dot source:
-    //   'freetype' — one dot per set pixel of FreeType's autohinted 1-bit glyph
-    //                bitmap at ppem = round(fontSize / step) (getHintedGlyph);
-    //   'outline'  — the glyph-outline pipeline (raster mask, centre sampling,
-    //                dropout control, grid fit + alignment zones).
-    // 'outline' is also the automatic fallback when FreeType fails to init.
-    const CIRCLE_ENGINE = 'freetype';
+    // Circle mode debug: overlay the grid lines, cell centres and each
+    // glyph's bitmap frame; log FreeType init / glyph timings to the console.
+    const DEBUG_GRID = false;
 
     // Single sources of truth for the app's defaults. Initial state, the DOM
     // controls (seeded below) and "Reset settings" all derive from these, so
@@ -1579,9 +1584,7 @@
     let fontFaceUrl = null;     // blob URL backing the @font-face
     let currentLines = [];      // [{x,y,w,h,angle}] glyph-clipped strokes
     let currentDots = [];       // [{x,y,r}] circle-mode dots (cell centres)
-    let fittedGlyphBoxes = [];  // circle mode: grid-fitted glyph ink boxes
-    let hintedGlyphBoxes = [];  // circle mode (freetype): glyph bitmap boxes (debug)
-    let circleZoneLines = [];   // circle mode: zone grid-line y's (debug)
+    let hintedGlyphBoxes = [];  // circle mode: glyph bitmap frames (DEBUG_GRID only)
     let circleBuiltKey = null;  // circle mode: cache key of the last build
     let circleBuiltInst = null; //   ...and the fontInstance it was built with
     let lastGoodText = '';      // last textarea value that fit vertically
@@ -1903,24 +1906,23 @@
     // Pattern construction
     // =========================================================
 
-    // Rebuild the glyph-clipped line rectangles from the current text,
-    // font, size, axes and pattern sliders. Stores the result in
-    // currentLines (drawn each frame and fed to Expand).
+    // Rebuild the pattern from the current text, font, size, axes and
+    // pattern sliders: Line mode -> glyph-clipped line rectangles in
+    // currentLines (drawn each frame and fed to Expand); Circle mode ->
+    // currentDots from FreeType glyph bitmaps (pre-rendered into dotsLayer).
     function rebuildPattern() {
-      // FreeType engine: make sure the module/face are (being) prepared, so
-      // the cache key below sees whether the face is ready.
-      if (state.mode === 'circle' && circleEngine() === 'freetype') ensureFreeType();
-      // Circle mode is cached: skip the whole rebuild (mask, dots, fitting)
+      // Circle mode: make sure FreeType and the face are (being) prepared,
+      // so the cache key below sees whether the face is ready.
+      if (state.mode === 'circle') ensureFreeType();
+      updateCircleError();
+      // Circle mode is cached: skip the whole rebuild (glyph bitmaps -> dots)
       // when none of its inputs changed since the last one.
       const key = state.mode === 'circle' && fontInstance ? circleCacheKey() : null;
       if (key !== null && key === circleBuiltKey && fontInstance === circleBuiltInst) return;
 
       currentLines = [];
       currentDots = [];
-      fittedGlyphBoxes = [];
       hintedGlyphBoxes = [];
-      circleZoneLines = [];
-      circleMaskValid = false;
       circleBuiltKey = null;
       circleBuiltInst = null;
       if (!fontInstance) { renderDotsLayer(); return; }
@@ -1938,20 +1940,19 @@
 
     // Everything the circle pattern depends on, except the font instance
     // (compared by identity: it's replaced on font load and axis changes).
-    // Colours are deliberately NOT part of it: the mask is colour-free and
-    // p5.draw paints with the current colours. The engine, ppem and whether
-    // the FreeType face is ready are: a build made while FreeType was still
-    // loading (empty) must not be reused once it's ready.
+    // Colours are deliberately NOT part of it: renderDotsLayer paints with
+    // the current colour. The ppem and whether the FreeType face is ready
+    // are: a build made while FreeType was still loading (empty) must not be
+    // reused once it's ready.
     function circleCacheKey() {
-      const engine = circleEngine();
       return JSON.stringify([
         textInput.value, state.fontSize, state.lineHeightPct, state.align,
         state.diameter, state.circleGap, p5Instance.width, p5Instance.height,
-        engine, circlePpem(), engine === 'freetype' && !!ftFace,
+        circlePpem(), !!ftFace,
       ]);
     }
 
-    // FreeType engine: one dot = one pixel at this ppem.
+    // Circle mode: one dot = one pixel of a glyph bitmap at this ppem.
     function circlePpem() {
       return Math.max(1, Math.round(state.fontSize / (state.diameter + state.circleGap)));
     }
@@ -1959,35 +1960,31 @@
     // The actual build behind rebuildPattern (state already cleared).
     function buildPattern() {
 
+      // Line mode: glyph outlines -> polygons -> clipped stripes.
       // Circle mode works on the global grid (origin at canvas 0,0; step =
-      // diameter + gap): each baseline snaps to a grid line, and each glyph's
-      // ink box is fitted to grid lines horizontally and, via alignment
-      // zones, vertically (addLinePolygonsSnapped).
-      // Advances and the pen walk stay exact, so nothing drifts.
+      // diameter + gap): each baseline snaps to a grid row, and each glyph is
+      // FreeType's autohinted 1-bit bitmap at ppem = round(fontSize / step),
+      // one set pixel = one dot (addLineHintedCells). Line breaking and
+      // alignment are the same in both modes, so the textarea caret matches.
       const circle = state.mode === 'circle';
-      const hinted = circle && circleEngine() === 'freetype';
-      if (hinted && !ftFace) return; // FreeType still loading: empty canvas, rebuilt when ready
+      if (circle && !ftFace) return; // FreeType loading (or failed): empty canvas
       const step = state.diameter + state.circleGap;
-      const snap = (v) => Math.round(v / step) * step;
 
       const margin = getCanvasPadding();
       const { lines, lineHeight } = layoutLines(textInput.value);
       const upm = fontInstance.unitsPerEm || font.unitsPerEm;
       const scale = state.fontSize / upm;
       const firstBaseline = margin + fontInstance.ascent * scale;
-      const zones = circle && !hinted ? getZones() : null;
-      const tol = 0.03 * upm; // zone snap tolerance, font units, either side
 
-      // Collect every (variation-applied) glyph contour as a polygon.
       // Each line's X origin is offset by its rendered width vs the available
       // width so the block aligns left / center / right. widthPx() is the
       // same measurement the wrap logic uses, so the end of a right-aligned
       // line lands exactly on the right margin.
       const availW = p5Instance.width - 2 * margin;
-      const polys = [];
-      const cells = new Set(); // hinted: occupied cells "col,row" (union of glyph bitmaps)
+      const polys = []; // line mode: every (variation-applied) glyph contour
+      const cells = new Set(); // circle mode: occupied cells "col,row" (union of glyph bitmaps)
       const ppem = circlePpem();
-      if (hinted && ftTimingPending) { ftTimingPending = false; logFreeTypeTiming(); }
+      if (circle && ftTimingPending) { ftTimingPending = false; logFreeTypeTiming(); }
       for (let i = 0; i < lines.length; i++) {
         if (!lines[i]) continue;
         const baselineY = firstBaseline + i * lineHeight;
@@ -1996,47 +1993,70 @@
         if (state.align === 'center') originX = margin + (availW - lineW) / 2;
         else if (state.align === 'right') originX = margin + (availW - lineW);
         if (originX < margin) originX = margin; // never offset left of the margin
-        if (hinted) {
+        if (circle) {
           addLineHintedCells(lines[i], originX, Math.round(baselineY / step), scale, step, ppem, cells);
-        } else if (circle) {
-          const by = snap(baselineY);
-          addLinePolygonsSnapped(lines[i], originX, by, scale, step, zones, tol, polys);
-          for (const z of zones) circleZoneLines.push(by - Math.round((z.v * scale) / step) * step);
         } else {
           addLinePolygons(lines[i], originX, baselineY, scale, polys);
         }
       }
-      if (hinted) { dotsFromCells(cells, step); return; }
+      if (circle) { dotsFromCells(cells, step); return; }
       if (!polys.length) return;
-
-      if (circle) { buildCircleMask(polys); return; }
       currentLines = linesFromPolygons(polys);
     }
 
-    // Circle mode, FreeType engine: same fontkit run and pen walk as
-    // addLinePolygons, but each glyph is FreeType's autohinted 1-bit bitmap
-    // at `ppem` (one pixel = one grid cell). The glyph's exact pen x snaps to
-    // the nearest grid line -> origin column; the baseline is grid row
+    // Circle mode: each glyph is FreeType's autohinted 1-bit
+    // bitmap at `ppem` (one pixel = one grid cell), placed the way bitmap
+    // screens space text, re-synced at every word:
+    //  - word start (first glyph of the line, or after whitespace): origin
+    //    column = fontkit's exact pen x snapped to the nearest grid line;
+    //  - inside a word: origin column = previous origin column + previous
+    //    glyph's hinted advance (whole cells) + the pair's fontkit kerning
+    //    (GPOS/kern, in cells, rounded), corrected with FreeType's
+    //    lsb/rsb deltas (prev.rsbDelta - cur.lsbDelta > 32 -> -1 cell,
+    //    < -31 -> +1 cell).
+    // So spacing inside a word follows the hinted metrics, and the
+    // accumulated rounding error goes into the spaces. Whitespace draws
+    // nothing. Line layout, alignment and baselines are untouched: the line
+    // still starts at fontkit's pen position, and the baseline is grid row
     // `baselineRow`. Set bit (c, r) -> cell (originCol + left + c,
-    // baselineRow - top + r). Cells are collected in `cells` (a Set, so
-    // overlapping bitmaps union). Advances stay exact: nothing drifts.
+    // baselineRow - top + r); cells collect in `cells` (a Set, so
+    // overlapping bitmaps union).
     function addLineHintedCells(text, originX, baselineRow, scale, step, ppem, cells) {
       const run = fontInstance.layout(text);
+      const toCells = (fu) => Math.round((fu * scale) / step); // font units -> whole cells
       let penX = 0;
+      let prev = null; // { col, bm, kern } of the previous glyph inside the current word
       for (let i = 0; i < run.glyphs.length; i++) {
         const glyph = run.glyphs[i];
         const pos = run.positions[i];
-        const gx = originX + (penX + pos.xOffset) * scale; // exact, canvas px
+        const exactX = originX + penX * scale; // fontkit pen, canvas px
         penX += pos.xAdvance;
         const bm = getHintedGlyph(glyph.id, ppem);
-        if (!bm || !bm.width || !bm.rows) continue;
-        const col0 = Math.round(gx / step) + bm.left;
-        // yOffset (mark positioning, font units, y up) rounded to whole cells.
-        const row0 = baselineRow - Math.round((pos.yOffset * scale) / step) - bm.top;
+        if (isWhitespaceGlyph(glyph) || !bm) { prev = null; continue; } // next glyph re-syncs
+
+        let col;
+        if (!prev) {
+          col = Math.round(exactX / step);
+        } else {
+          col = prev.col + prev.bm.advance + toCells(prev.kern);
+          const d = prev.bm.rsbDelta - bm.lsbDelta;
+          if (d > 32) col -= 1;
+          else if (d < -31) col += 1;
+        }
+        // Kerning of the (this, next) pair: the GPOS/kern part of fontkit's
+        // advance (positioned advance minus the glyph's own advance).
+        prev = { col, bm, kern: pos.xAdvance - glyph.advanceWidth };
+
+        if (!bm.width || !bm.rows) continue;
+        // x/yOffset (mark positioning, font units) rounded to whole cells.
+        const col0 = col + toCells(pos.xOffset) + bm.left;
+        const row0 = baselineRow - toCells(pos.yOffset) - bm.top;
         let any = false;
         for (let r = 0; r < bm.rows; r++) {
           const rowBytes = r * bm.pitch;
           for (let c = 0; c < bm.width; c++) {
+            // Packed 1-bit rows, MSB first: a bit test is the point here.
+            // noinspection JSBitwiseOperatorUsage
             if (bm.bits[rowBytes + (c >> 3)] & (0x80 >> (c & 7))) { cells.add(`${col0 + c},${row0 + r}`); any = true; }
           }
         }
@@ -2046,8 +2066,15 @@
       }
     }
 
+    // True for glyphs that stand for whitespace only (space, tab, NBSP, …):
+    // they end a word in addLineHintedCells.
+    function isWhitespaceGlyph(glyph) {
+      const cps = glyph.codePoints;
+      return !!(cps && cps.length && cps.every((cp) => /\s/u.test(String.fromCodePoint(cp))));
+    }
+
     // Occupied cells -> currentDots (cell centres), skipping cells whose
-    // centre is off the canvas (as the outline engine does).
+    // centre is off the canvas.
     function dotsFromCells(cells, step) {
       const w = p5Instance.width, h = p5Instance.height;
       const r = state.diameter / 2;
@@ -2057,289 +2084,6 @@
         const y = (Number(key.slice(comma + 1)) + 0.5) * step;
         if (x < 0 || y < 0 || x >= w || y >= h) continue;
         currentDots.push({ x, y, r });
-      }
-    }
-
-    // Circle-mode twin of addLinePolygons: same fontkit run and pen walk,
-    // but each glyph's absolute x origin goes through `snap` (the baseline
-    // arrives already snapped). Advances stay exact.
-    //
-    // Horizontal grid-fitting (simple hinting): each glyph is flattened at its
-    // exact pen position, then its ink box is stretched/shifted so both edges
-    // land on grid lines. The fitted width n * step depends only on the
-    // glyph's own width, and the box stays centred where the glyph was, so a
-    // mirror-symmetric glyph stays symmetric about a grid line or cell centre
-    // and identical glyphs fit identically. The pen walk is untouched.
-    // Each fitted box is recorded in fittedGlyphBoxes (dropout tie-break,
-    // debug overlay).
-    // Then the vertical fit snaps the ink top/bottom to alignment zones (or
-    // the nearest grid line) — see the block below the horizontal remap.
-    function addLinePolygonsSnapped(text, originX, baselineY, scale, step, zones, tol, out) {
-      const run = fontInstance.layout(text);
-      let penX = 0;
-      for (let i = 0; i < run.glyphs.length; i++) {
-        const glyph = run.glyphs[i];
-        const pos = run.positions[i];
-        const gx = originX + (penX + pos.xOffset) * scale; // exact, canvas px
-        const gy = pos.yOffset;
-        penX += pos.xAdvance;
-        if (!glyph.path || !glyph.path.commands.length) continue;
-
-        const tf = (x, y) => ({
-          x: gx + x * scale,
-          y: baselineY - (gy + y) * scale,
-        });
-        const tmp = [];
-        pushGlyphPolygons(glyph.path, tf, tmp);
-        if (!tmp.length) continue;
-
-        let L = Infinity, R = -Infinity, top = Infinity, bottom = -Infinity;
-        for (const poly of tmp) {
-          for (const v of poly) {
-            if (v.x < L) L = v.x;
-            if (v.x > R) R = v.x;
-            if (v.y < top) top = v.y;
-            if (v.y > bottom) bottom = v.y;
-          }
-        }
-        const W = R - L;
-        if (!(W > 0)) { for (const poly of tmp) out.push(poly); continue; } // degenerate
-
-        const n = Math.max(1, Math.round(W / step));
-        const Lf = Math.round(((L + R) / 2 - (n * step) / 2) / step) * step;
-        const Rf = Lf + n * step;
-        const k = (n * step) / W;
-        for (const poly of tmp) {
-          for (const v of poly) v.x = Lf + (v.x - L) * k;
-        }
-
-        // Vertical fit (alignment zones). Each ink edge, in font units above
-        // the baseline, snaps to a zone's grid line when within `tol` of it
-        // (absorbing overshoot), else to the nearest grid line. Grid offsets
-        // depend only on heights, so they're identical on every line.
-        const zoneLine = (u) => baselineY - Math.round((u * scale) / step) * step;
-        const fitEdge = (px) => {
-          const u = (baselineY - px) / scale;
-          let best = null;
-          for (const z of zones) {
-            const d = Math.abs(u - z.v);
-            if (d <= tol && (best === null || d < best.d)) best = { d, v: z.v };
-          }
-          return best
-            ? { y: zoneLine(best.v), zoned: true }
-            : { y: baselineY - Math.round((baselineY - px) / step) * step, zoned: false };
-        };
-        let topF = top, bottomF = bottom;
-        const H = bottom - top;
-        if (H > 0) {
-          const t = fitEdge(top), b = fitEdge(bottom);
-          topF = t.y; bottomF = b.y;
-          if (bottomF - topF < step) {
-            // At least one cell: keep the zone-snapped edge, move the other
-            // (neither / both zoned -> keep the bottom).
-            if (t.zoned && !b.zoned) bottomF = topF + step;
-            else topF = bottomF - step;
-          }
-          const ky = (bottomF - topF) / H;
-          for (const poly of tmp) {
-            for (const v of poly) v.y = topF + (v.y - top) * ky;
-          }
-        }
-
-        for (const poly of tmp) out.push(poly);
-        fittedGlyphBoxes.push({
-          left: Lf, right: Rf, top: topF, bottom: bottomF,
-          cx: (Lf + Rf) / 2, cy: (topF + bottomF) / 2,
-        });
-      }
-    }
-
-    // ---- Alignment zones (circle-mode vertical fit) ----
-    // Heights in font units above the baseline, measured from the CURRENT
-    // fontInstance's reference glyphs so variable axes are respected; font
-    // metrics are the fallback when a glyph is missing. Cached per
-    // fontInstance, which is replaced whenever the font or axes change.
-    let zoneCache = { inst: null, zones: [] };
-    function getZones() {
-      if (zoneCache.inst === fontInstance) return zoneCache.zones;
-      const ink = (ch, edge) => {
-        const g = fontInstance.layout(ch).glyphs[0];
-        if (!g || g.id === 0 || !g.path || !g.path.commands.length) return null;
-        const bb = g.path.bbox;
-        return edge === 'top' ? bb.maxY : bb.minY;
-      };
-      const pick = (v, fb) => (v === null || !Number.isFinite(v) ? fb : v);
-      const zones = [
-        { name: 'baseline', v: 0 },
-        { name: 'xHeight', v: pick(ink('x', 'top'), fontInstance.xHeight) },
-        { name: 'capHeight', v: pick(ink('H', 'top'), fontInstance.capHeight) },
-        { name: 'ascender', v: pick(ink('d', 'top'), fontInstance.ascent) },
-        { name: 'descender', v: pick(ink('p', 'bottom'), fontInstance.descent) },
-      ].filter((z) => Number.isFinite(z.v));
-      zoneCache = { inst: fontInstance, zones };
-      return zones;
-    }
-
-    // Dropout choice between the first (left/upper, 0) and second
-    // (right/lower, 1) candidate. d1/d2 = distance from the ink midpoint to
-    // each centre. Within 1px it's a tie: ask `glyphDists()` for each
-    // candidate's distance to its glyph's centre ([g1, g2], or null when no
-    // fitted box holds the midpoint) and pick the one nearer the glyph centre,
-    // so symmetric glyphs resolve symmetrically. Still tied -> first.
-    function pickCandidate(d1, d2, glyphDists) {
-      if (Math.abs(d1 - d2) >= 1) return d2 < d1 ? 1 : 0;
-      const g = glyphDists();
-      if (g && Math.abs(g[0] - g[1]) > 1e-6) return g[1] < g[0] ? 1 : 0;
-      return 0;
-    }
-
-    // Fitted glyph box containing (x, y), or null.
-    function glyphBoxAt(x, y) {
-      for (const b of fittedGlyphBoxes) {
-        if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return b;
-      }
-      return null;
-    }
-
-    // ---- Circle-mode raster mask ----
-    // Offscreen canvas, same CSS-pixel size as the main canvas at 1 device
-    // px per CSS px. All glyph polygons go into ONE path filled with the
-    // 'nonzero' rule, so overlapping variable-font contours merge and
-    // counters (opposite winding) stay empty. Painted opaque black: only its
-    // alpha is sampled, so it never depends on the colour settings.
-    const circleMask = document.createElement('canvas');
-    const circleMaskCtx = circleMask.getContext('2d', { willReadFrequently: true });
-    let circleMaskValid = false;
-
-    function buildCircleMask(polys) {
-      // Assigning width/height also clears the canvas.
-      circleMask.width = p5Instance.width;
-      circleMask.height = p5Instance.height;
-      circleMaskCtx.fillStyle = '#000'; // only alpha is sampled
-      circleMaskCtx.beginPath();
-      for (const poly of polys) {
-        circleMaskCtx.moveTo(poly[0].x, poly[0].y);
-        for (let i = 1; i < poly.length; i++) circleMaskCtx.lineTo(poly[i].x, poly[i].y);
-        circleMaskCtx.closePath();
-      }
-      circleMaskCtx.fill('nonzero');
-      circleMaskValid = true;
-
-      // Sample the mask once: one dot per grid cell whose centre pixel is
-      // inside the fill (alpha > 127). Binary — every dot has the same r.
-      const w = circleMask.width, h = circleMask.height;
-      if (!w || !h) return;
-      const step = state.diameter + state.circleGap;
-      const r = state.diameter / 2;
-
-      // Only cells over the glyphs' bounding box, expanded by one step.
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const poly of polys) {
-        for (const v of poly) {
-          if (v.x < minX) minX = v.x;
-          if (v.x > maxX) maxX = v.x;
-          if (v.y < minY) minY = v.y;
-          if (v.y > maxY) maxY = v.y;
-        }
-      }
-      const kx0 = Math.max(0, Math.floor((minX - step) / step));
-      const kx1 = Math.floor((maxX + step) / step);
-      const ky0 = Math.max(0, Math.floor((minY - step) / step));
-      const ky1 = Math.floor((maxY + step) / step);
-
-      // Cell centres inside the canvas (exact, continuous coordinates).
-      const cols = [], rows = [];
-      for (let kx = kx0; kx <= kx1; kx++) {
-        const c = (kx + 0.5) * step;
-        if (c >= w) break;
-        cols.push({ c });
-      }
-      for (let ky = ky0; ky <= ky1; ky++) {
-        const c = (ky + 0.5) * step;
-        if (c >= h) break;
-        rows.push({ c });
-      }
-      const nR = rows.length, nC = cols.length;
-
-      const data = circleMaskCtx.getImageData(0, 0, w, h).data; // read once
-      // Mask alpha at a CONTINUOUS point, bilinear between pixel centres
-      // (pixel i's centre is i + 0.5). At a pixel centre this is exactly that
-      // pixel; on a pixel boundary it averages the two sides. Rounding to one
-      // pixel instead would bias every sample by up to 1px to one side and
-      // break mirror symmetry; this samples mirrored points identically.
-      const px = (i, j) => {
-        i = i < 0 ? 0 : i >= w ? w - 1 : i;
-        j = j < 0 ? 0 : j >= h ? h - 1 : j;
-        return data[(j * w + i) * 4 + 3];
-      };
-      const alphaAt = (x, y) => {
-        const u = x - 0.5, v = y - 0.5;
-        const i = Math.floor(u), j = Math.floor(v);
-        const fx = u - i, fy = v - j;
-        const top = px(i, j) * (1 - fx) + px(i + 1, j) * fx;
-        const bot = px(i, j + 1) * (1 - fx) + px(i + 1, j + 1) * fx;
-        return top * (1 - fy) + bot * fy;
-      };
-      const ink = (x, y) => alphaAt(x, y) > 127;
-
-      // Scan pixel centres strictly between a and b (continuous coords) along
-      // a line; returns the midpoint of the ink found (first..last ink
-      // sample), or null. inkAt(t) tests the sample at coordinate t.
-      const inkMidBetween = (a, b, inkAt) => {
-        let first = null, last = null;
-        for (let i = Math.floor(a - 0.5) + 1; i + 0.5 < b; i++) {
-          if (inkAt(i + 0.5)) { if (first === null) first = i + 0.5; last = i + 0.5; }
-        }
-        return first === null ? null : (first + last) / 2;
-      };
-
-      // Phase a: base grid from centre sampling.
-      const base = rows.map((row) => cols.map((col) => ink(col.c, row.c)));
-
-      // Phase b: TrueType-style dropout control, computed from `base` only
-      // (never from additions, so they can't cascade). For two adjacent OFF
-      // cells, scan the mask strictly between their centres; any ink means a
-      // stroke slipped between them. Turn on the cell whose centre is closer
-      // to the midpoint of the ink found; near-ties are broken towards the
-      // fitted glyph's centre (pickCandidate), then left / upper.
-      const added = rows.map(() => new Array(nC).fill(false));
-      // Horizontal pass: along each row's centre line.
-      for (let ri = 0; ri < nR; ri++) {
-        const y = rows[ri].c;
-        for (let ci = 0; ci < nC - 1; ci++) {
-          if (base[ri][ci] || base[ri][ci + 1]) continue;
-          const a = cols[ci].c, b = cols[ci + 1].c;
-          const mid = inkMidBetween(a, b, (x) => ink(x, y));
-          if (mid === null) continue;
-          const pick = pickCandidate(mid - a, b - mid, () => {
-            const box = glyphBoxAt(mid, y);
-            return box && [Math.abs(a - box.cx), Math.abs(b - box.cx)];
-          });
-          added[ri][ci + pick] = true;
-        }
-      }
-      // Vertical pass: along each column's centre line.
-      for (let ci = 0; ci < nC; ci++) {
-        const x = cols[ci].c;
-        for (let ri = 0; ri < nR - 1; ri++) {
-          if (base[ri][ci] || base[ri + 1][ci]) continue;
-          const a = rows[ri].c, b = rows[ri + 1].c;
-          const mid = inkMidBetween(a, b, (y) => ink(x, y));
-          if (mid === null) continue;
-          const pick = pickCandidate(mid - a, b - mid, () => {
-            const box = glyphBoxAt(x, mid);
-            return box && [Math.abs(a - box.cy), Math.abs(b - box.cy)];
-          });
-          added[ri + pick][ci] = true;
-        }
-      }
-
-      // Final grid = base OR added. `dropout` marks additions (debug colour).
-      for (let ri = 0; ri < nR; ri++) {
-        for (let ci = 0; ci < nC; ci++) {
-          if (base[ri][ci]) currentDots.push({ x: cols[ci].c, y: rows[ri].c, r });
-          else if (added[ri][ci]) currentDots.push({ x: cols[ci].c, y: rows[ri].c, r, dropout: true });
-        }
       }
     }
 
@@ -2365,31 +2109,41 @@
       if (!currentDots.length) return;
       g.noStroke();
       g.fill(state.textColor);
-      for (const d of currentDots) {
-        if (!(DEBUG_GRID && d.dropout)) g.circle(d.x, d.y, d.r * 2);
-      }
-      if (DEBUG_GRID) {
-        // Dropout-control additions in their own colour.
-        g.fill('rgba(20, 139, 253, 0.9)');
-        for (const d of currentDots) if (d.dropout) g.circle(d.x, d.y, d.r * 2);
-      }
+      for (const d of currentDots) g.circle(d.x, d.y, d.r * 2);
     }
 
-    // Debug overlay (DEBUG_GRID). Mask, fitted boxes and zone lines exist
-    // only for the outline engine; the FreeType engine adds faint bitmap
-    // boxes instead. Common: the mask at partial opacity, the grid
-    // lines through the nodes (k * step) and a dot at every cell centre
-    // ((k + 0.5) * step). Drawn with the native context in CSS px.
+    // Debug overlay (DEBUG_GRID): frames per second (smoothed) and the
+    // number of physics bodies, in the canvas's top-right corner.
+    let perfLast = 0, perfFps = 0;
+    function drawPerfOverlay(p, bodyCount) {
+      const now = performance.now();
+      if (perfLast) {
+        const fps = 1000 / Math.max(1, now - perfLast);
+        perfFps = perfFps ? perfFps * 0.9 + fps * 0.1 : fps;
+      }
+      perfLast = now;
+      const ctx = p.drawingContext;
+      const text = `${perfFps.toFixed(0)} fps · ${bodyCount} bodies`;
+      ctx.save();
+      ctx.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const w = ctx.measureText(text).width + 12;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      ctx.fillRect(p.width - w - 8, 8, w, 20);
+      ctx.fillStyle = '#fff';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, p.width - w - 2, 18);
+      ctx.restore();
+    }
+
+    // Debug overlay (DEBUG_GRID): the grid lines through the nodes
+    // (k * step), a dot at every cell centre ((k + 0.5) * step) and a faint
+    // frame around each glyph's bitmap. Drawn with the native context in
+    // CSS px.
     function drawCircleDebug(p) {
       const ctx = p.drawingContext;
       const w = p.width, h = p.height;
       const step = state.diameter + state.circleGap;
       ctx.save();
-      if (circleMaskValid) {
-        ctx.globalAlpha = 0.35;
-        ctx.drawImage(circleMask, 0, 0, w, h);
-        ctx.globalAlpha = 1;
-      }
       ctx.beginPath();
       for (let x = 0; x <= w; x += step) { ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, h); }
       for (let y = 0; y <= h; y += step) { ctx.moveTo(0, y + 0.5); ctx.lineTo(w, y + 0.5); }
@@ -2400,26 +2154,10 @@
       for (let y = step / 2; y < h; y += step) {
         for (let x = step / 2; x < w; x += step) ctx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
       }
-      // FreeType engine: each glyph's bitmap box (on grid lines).
+      // Each glyph's bitmap frame (all four edges on grid lines).
       ctx.strokeStyle = 'rgba(0, 160, 80, 0.25)';
       for (const b of hintedGlyphBoxes) {
         ctx.strokeRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
-      }
-      // Outline engine: fitted glyph boxes (all four edges on grid lines).
-      ctx.strokeStyle = 'rgba(0, 160, 80, 0.45)';
-      for (const b of fittedGlyphBoxes) {
-        ctx.strokeRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
-      }
-      // Alignment-zone lines per text line, across the text block.
-      if (fittedGlyphBoxes.length && circleZoneLines.length) {
-        let x0 = Infinity, x1 = -Infinity;
-        for (const b of fittedGlyphBoxes) { x0 = Math.min(x0, b.left); x1 = Math.max(x1, b.right); }
-        ctx.beginPath();
-        for (const y of circleZoneLines) { ctx.moveTo(x0 - step, y); ctx.lineTo(x1 + step, y); }
-        ctx.strokeStyle = 'rgba(200, 120, 0, 0.5)';
-        ctx.setLineDash([4, 3]);
-        ctx.stroke();
-        ctx.setLineDash([]);
       }
       ctx.restore();
     }
@@ -2565,23 +2303,40 @@
           return;
         }
 
+        let bodyCount = 0;
         if (state.mode === 'circle') {
-          // Dots are pre-rendered (renderDotsLayer); one blit per frame.
-          if (dotsLayer) p.drawingContext.drawImage(dotsLayer.elt, 0, 0, p.width, p.height);
-          if (DEBUG_GRID) drawCircleDebug(p); // overlay on top of the dots
-          return;
+          if (physicsActive) {
+            // Live circle bodies: one path, one fill (thousands of bodies;
+            // a p.circle call each would be far slower).
+            const arr = getBodies();
+            bodyCount = arr.length;
+            const ctx = p.drawingContext;
+            ctx.beginPath();
+            for (const b of arr) {
+              ctx.moveTo(b.x + b.r, b.y);
+              ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+            }
+            ctx.fillStyle = state.textColor;
+            ctx.fill();
+          } else {
+            // Static dots are pre-rendered (renderDotsLayer); one blit per frame.
+            if (dotsLayer) p.drawingContext.drawImage(dotsLayer.elt, 0, 0, p.width, p.height);
+            if (DEBUG_GRID) drawCircleDebug(p); // overlay on top of the dots
+          }
+        } else {
+          p.fill(state.textColor);
+          p.noStroke();
+          const arr = physicsActive ? getBodies() : currentLines;
+          if (physicsActive) bodyCount = arr.length;
+          for (const r of arr) {
+            p.push();
+            p.translate(r.x, r.y);
+            p.rotate(r.angle);
+            p.rect(0, 0, r.w, r.h);
+            p.pop();
+          }
         }
-
-        p.fill(state.textColor);
-        p.noStroke();
-        const arr = physicsActive ? getBodies() : currentLines;
-        for (const r of arr) {
-          p.push();
-          p.translate(r.x, r.y);
-          p.rotate(r.angle);
-          p.rect(0, 0, r.w, r.h);
-          p.pop();
-        }
+        if (DEBUG_GRID) drawPerfOverlay(p, bodyCount);
       };
 
       // p5 listens on the window, so mouse events also fire for clicks on
@@ -2690,6 +2445,8 @@
     const uploadOverlay = document.getElementById('empty-state');
     const fontInput = document.getElementById('font-input');
     const fontError = document.getElementById('font-error');
+    const circleError = document.getElementById('circle-error');
+    const circleErrorDetail = document.getElementById('circle-error-detail');
     const axesContainer = document.getElementById('axes-container');
     const textInput = document.getElementById('text-input');
 
@@ -2763,9 +2520,10 @@
       syncExpandBtn();
       syncNumberDisabled();
     }
-    // Go to physics only works for Line mode so far.
+    // Go to physics works for Line and Circle mode (not Diamond yet).
+    const PHYSICS_MODES = ['line', 'circle'];
     function syncExpandBtn() {
-      if (state.mode !== 'line') expandBtn.disabled = true;
+      if (!PHYSICS_MODES.includes(state.mode)) expandBtn.disabled = true;
     }
     function setTier2Enabled(en) {
       physicsInputs.forEach((i) => (i.disabled = !en));
@@ -3852,8 +3610,10 @@
     // vendor/LICENSES.md). Loaded lazily — the module (~360 KB gzip WASM) is
     // only fetched the first time Circle mode is used, never in Line mode.
     // One module instance per session; one face per loaded font, built from
-    // the font file's bytes. Layout and advances stay with fontkit: FreeType
-    // only supplies per-glyph bitmaps (autohinted, mono) via getHintedGlyph.
+    // the font file's bytes. Line breaking, alignment and word positions stay
+    // with fontkit; FreeType supplies each glyph's bitmap (autohinted, mono)
+    // and its hinted advance / side-bearing deltas for spacing inside a word
+    // (getHintedGlyph, addLineHintedCells).
     let ftPromise = null;        // Promise<FreeType>: module init, started once
     let ft = null;               // FreeType instance once initialised
     let FT = null;               // FreeType constants (load flags, render modes)
@@ -3863,7 +3623,7 @@
     let ftAxesKey = '';          // axis values currently applied to ftFace
     let ftPpem = 0;              // pixel size currently set on ftFace
     const ftGlyphCache = new Map(); // `${glyphId}|${ppem}|${axesKey}` -> bitmap
-    let ftInitFailed = false;    // init failed: Circle falls back to 'outline'
+    let ftInitFailed = false;    // init failed: Circle mode shows an error, no dots
     let ftTimingPending = false; // DEBUG_GRID: log glyph timing on the next build
 
     function loadFreeType() {
@@ -3878,31 +3638,38 @@
           if (DEBUG_GRID) console.log(`[FreeType] init ${(performance.now() - t0).toFixed(1)} ms (FreeType ${inst.version().join('.')})`);
           return inst;
         })();
-        // A failed init only disables hinted bitmaps: Circle mode falls back
-        // to the outline engine (circleEngine()).
+        // A failed init leaves Circle mode empty with an error notice
+        // (updateCircleError); Line mode doesn't use FreeType at all.
         ftPromise.catch((err) => {
           ftInitFailed = true;
-          console.error('[FreeType] init failed — Circle mode falls back to the outline engine', err);
+          console.error('[FreeType] init failed', err);
         });
       }
       return ftPromise;
     }
 
-    // The engine Circle mode actually uses right now: CIRCLE_ENGINE, unless
-    // FreeType failed (init, or the face for this font) -> 'outline'.
-    function circleEngine() {
-      if (CIRCLE_ENGINE !== 'freetype' || ftInitFailed) return 'outline';
-      if (ft && fontBytes && ftFaceBytes === fontBytes && !ftFace) return 'outline'; // face failed
-      return 'freetype';
+    // Circle-mode error notice: FreeType failed to init, or couldn't open
+    // the current font. The notice is a circle-only control, so applyModeUI
+    // hides it in Line mode.
+    function updateCircleError() {
+      const faceFailed = !!(ft && fontBytes && ftFaceBytes === fontBytes && !ftFace);
+      const failed = ftInitFailed || faceFailed;
+      circleError.hidden = !failed;
+      if (failed) {
+        circleErrorDetail.textContent = ftInitFailed
+          ? 'The dot renderer didn’t start. Reload the page to try again. Line mode still works.'
+          : 'The dot renderer can’t open this font. Try another font, or use Line mode.';
+      }
     }
 
-    // Circle mode (freetype engine) needs a face. If the module is ready the
-    // face is built synchronously (the caller's rebuild uses it); otherwise
-    // the module is loaded once and the pattern is rebuilt when it's ready
-    // (or, if init fails, rebuilt with the outline fallback). Safe to call
-    // repeatedly.
+    // Circle mode needs a face. If the module is ready the face is built
+    // synchronously (the caller's rebuild uses it); otherwise the module is
+    // loaded once and the pattern is rebuilt when it's ready (or, if init
+    // fails, rebuilt so the error notice shows). Safe to call repeatedly.
     function ensureFreeType() {
-      if (CIRCLE_ENGINE !== 'freetype' || state.mode !== 'circle' || !fontBytes) return;
+      // After a failed init, don't retry (the rejection handler's rebuild
+      // would call this again and loop).
+      if (ftInitFailed || state.mode !== 'circle' || !fontBytes) return;
       if (ft) { syncFreeTypeFace(); return; }
       loadFreeType().then(() => {
         // The font or mode may have changed while the module loaded.
@@ -3920,7 +3687,7 @@
         ftFace = ft.newFace(fontBytes);
         ftFaceBytes = fontBytes;
       } catch (err) {
-        console.error('[FreeType] face creation failed — Circle mode uses the outline engine for this font', err);
+        console.error('[FreeType] face creation failed', err);
         ftFace = null;
         ftFaceBytes = fontBytes; // don't retry the same bytes on every call
         return;
@@ -3974,6 +3741,9 @@
     //          e.g. space, a blank 1x1 bitmap)
     //   left:  bitmap_left — x of column 0 relative to the glyph origin
     //   top:   bitmap_top  — rows above the baseline of row 0 (y up)
+    //   advance: hinted advance width in whole pixels (round(advance.x / 64))
+    //   lsbDelta, rsbDelta: the autohinter's side-bearing shifts (26.6), for
+    //          FreeType's usual inter-glyph correction (see addLineHintedCells)
     function getHintedGlyph(glyphId, ppem) {
       if (!ftFace) return null;
       ppem = Math.max(1, Math.round(ppem));
@@ -3988,8 +3758,22 @@
           flags: FT.LOAD_TARGET_MONO | FT.LOAD_FORCE_AUTOHINT,
           renderMode: FT.RENDER_MODE_MONO,
         });
+        // lsb_delta / rsb_delta aren't exposed by the wrapper: read them from
+        // the glyph slot. Offsets 144 / 148 in the wasm32 FT_GlyphSlotRec
+        // (FreeType 2.14.3; verified against sizeof 160 from offsets.mjs).
+        let lsbDelta = 0, rsbDelta = 0;
+        if (ft.offsets.FT_GlyphSlotRec.sizeof === 160) {
+          const m = ft.module;
+          const slot = m.getValue(ftFace.ptr + ft.offsets.FT_FaceRec.glyph, 'i32');
+          lsbDelta = m.getValue(slot + 144, 'i32');
+          rsbDelta = m.getValue(slot + 148, 'i32');
+        }
         // Mono bitmaps from FreeType's renderer flow downward (pitch > 0).
-        res = { bits: g.buffer, pitch: Math.abs(g.pitch), width: g.width, rows: g.rows, left: g.bitmapLeft, top: g.bitmapTop };
+        res = {
+          bits: g.buffer, pitch: Math.abs(g.pitch), width: g.width, rows: g.rows,
+          left: g.bitmapLeft, top: g.bitmapTop,
+          advance: Math.round(g.advance.x / 64), lsbDelta, rsbDelta,
+        };
       } catch (err) {
         console.warn('[FreeType] glyph', glyphId, err);
         res = null;
@@ -4219,7 +4003,7 @@
         if (state.mode === 'line') resetLineShape();
         else if (state.mode === 'circle') resetCircleShape();
         applyModeUI();
-        expandBtn.disabled = state.mode !== 'line';
+        expandBtn.disabled = !PHYSICS_MODES.includes(state.mode);
         rebuildPattern(); // first Circle activation also starts loading FreeType
       });
     });
@@ -4247,14 +4031,20 @@
     // =========================================================
     // Expand: glyph outlines -> physics bodies
     // =========================================================
-    // "Go to physics" (formerly Expand): outline the glyphs into bodies and
-    // hand control to Step 2.
+    // "Go to physics" (formerly Expand): turn the current pattern into bodies
+    // and hand control to Step 2. Line mode: one rectangle per stripe
+    // segment (currentLines). Circle mode: one circle per dot (currentDots),
+    // rotation locked.
     expandBtn.addEventListener('click', () => {
-      if (state.expanded || !font || state.mode !== 'line') return;
+      if (state.expanded || !font || !PHYSICS_MODES.includes(state.mode)) return;
       rebuildPattern();
-      if (!currentLines.length) return; // nothing to outline
-
-      initPhysics(currentLines, physicsConfig);
+      if (state.mode === 'circle') {
+        if (!currentDots.length) return; // nothing to drop (or FreeType still loading)
+        initPhysics(currentDots, physicsConfig, 'circle');
+      } else {
+        if (!currentLines.length) return; // nothing to outline
+        initPhysics(currentLines, physicsConfig);
+      }
       undoStack.length = 0; redoStack.length = 0; pendingSnapshot = null;
       state.expanded = true;
       physicsActive = true;
@@ -4379,7 +4169,7 @@
     // canvas. Bound to BOTH 'input' (live as the user picks / types) and
     // 'change' (Coloris fires this on close), so a picked value is caught
     // reliably however Coloris dispatches it. Invalid partials are ignored.
-    // Circle mode never rebuilds for a colour: the mask is colour-free and
+    // Circle mode never rebuilds for a colour: the dots carry no colour and
     // p.draw reads bgColor each frame; a text colour only repaints the
     // pre-rendered dots layer.
     function applyBg() {
@@ -4439,7 +4229,8 @@
     });
 
     // =========================================================
-    // SVG export — current positions & rotations of every rect.
+    // SVG export — current positions (& rotations) of every body:
+    // a rotated <rect> per line segment, a <circle> per dot.
     // =========================================================
     exportBtn.addEventListener('click', () => {
       if (!state.expanded) return;
@@ -4451,6 +4242,12 @@
         `  <rect x="0" y="0" width="${w}" height="${h}" fill="${state.bgColor}" />\n`;
 
       for (const b of getBodies()) {
+        if (b.shape === 'circle') {
+          rects +=
+            `  <circle cx="${b.x.toFixed(2)}" cy="${b.y.toFixed(2)}" r="${b.r.toFixed(2)}" ` +
+            `fill="${state.textColor}" />\n`;
+          continue;
+        }
         const x = b.x - b.w / 2;
         const y = b.y - b.h / 2;
         const deg = (b.angle * 180) / Math.PI;
