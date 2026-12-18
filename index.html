@@ -1529,7 +1529,14 @@
     // ---------------- Constants ----------------
     const CURVE_STEPS = 8; // bezier flattening resolution
     // Circle mode: overlay the raster mask, grid lines and cell centres.
-    const DEBUG_GRID = false;
+    const DEBUG_GRID = true;
+    // Circle mode dot source:
+    //   'freetype' — one dot per set pixel of FreeType's autohinted 1-bit glyph
+    //                bitmap at ppem = round(fontSize / step) (getHintedGlyph);
+    //   'outline'  — the glyph-outline pipeline (raster mask, centre sampling,
+    //                dropout control, grid fit + alignment zones).
+    // 'outline' is also the automatic fallback when FreeType fails to init.
+    const CIRCLE_ENGINE = 'freetype';
 
     // Single sources of truth for the app's defaults. Initial state, the DOM
     // controls (seeded below) and "Reset settings" all derive from these, so
@@ -1568,10 +1575,12 @@
     // Loaded font + derived render data.
     let font = null;            // base fontkit Font
     let fontInstance = null;    // variation-applied instance (or base font)
+    let fontBytes = null;       // the font file's bytes (FreeType face source)
     let fontFaceUrl = null;     // blob URL backing the @font-face
     let currentLines = [];      // [{x,y,w,h,angle}] glyph-clipped strokes
     let currentDots = [];       // [{x,y,r}] circle-mode dots (cell centres)
     let fittedGlyphBoxes = [];  // circle mode: grid-fitted glyph ink boxes
+    let hintedGlyphBoxes = [];  // circle mode (freetype): glyph bitmap boxes (debug)
     let circleZoneLines = [];   // circle mode: zone grid-line y's (debug)
     let circleBuiltKey = null;  // circle mode: cache key of the last build
     let circleBuiltInst = null; //   ...and the fontInstance it was built with
@@ -1898,6 +1907,9 @@
     // font, size, axes and pattern sliders. Stores the result in
     // currentLines (drawn each frame and fed to Expand).
     function rebuildPattern() {
+      // FreeType engine: make sure the module/face are (being) prepared, so
+      // the cache key below sees whether the face is ready.
+      if (state.mode === 'circle' && circleEngine() === 'freetype') ensureFreeType();
       // Circle mode is cached: skip the whole rebuild (mask, dots, fitting)
       // when none of its inputs changed since the last one.
       const key = state.mode === 'circle' && fontInstance ? circleCacheKey() : null;
@@ -1906,6 +1918,7 @@
       currentLines = [];
       currentDots = [];
       fittedGlyphBoxes = [];
+      hintedGlyphBoxes = [];
       circleZoneLines = [];
       circleMaskValid = false;
       circleBuiltKey = null;
@@ -1926,12 +1939,21 @@
     // Everything the circle pattern depends on, except the font instance
     // (compared by identity: it's replaced on font load and axis changes).
     // Colours are deliberately NOT part of it: the mask is colour-free and
-    // p5.draw paints with the current colours.
+    // p5.draw paints with the current colours. The engine, ppem and whether
+    // the FreeType face is ready are: a build made while FreeType was still
+    // loading (empty) must not be reused once it's ready.
     function circleCacheKey() {
+      const engine = circleEngine();
       return JSON.stringify([
         textInput.value, state.fontSize, state.lineHeightPct, state.align,
         state.diameter, state.circleGap, p5Instance.width, p5Instance.height,
+        engine, circlePpem(), engine === 'freetype' && !!ftFace,
       ]);
+    }
+
+    // FreeType engine: one dot = one pixel at this ppem.
+    function circlePpem() {
+      return Math.max(1, Math.round(state.fontSize / (state.diameter + state.circleGap)));
     }
 
     // The actual build behind rebuildPattern (state already cleared).
@@ -1943,6 +1965,8 @@
       // zones, vertically (addLinePolygonsSnapped).
       // Advances and the pen walk stay exact, so nothing drifts.
       const circle = state.mode === 'circle';
+      const hinted = circle && circleEngine() === 'freetype';
+      if (hinted && !ftFace) return; // FreeType still loading: empty canvas, rebuilt when ready
       const step = state.diameter + state.circleGap;
       const snap = (v) => Math.round(v / step) * step;
 
@@ -1951,7 +1975,7 @@
       const upm = fontInstance.unitsPerEm || font.unitsPerEm;
       const scale = state.fontSize / upm;
       const firstBaseline = margin + fontInstance.ascent * scale;
-      const zones = circle ? getZones() : null;
+      const zones = circle && !hinted ? getZones() : null;
       const tol = 0.03 * upm; // zone snap tolerance, font units, either side
 
       // Collect every (variation-applied) glyph contour as a polygon.
@@ -1961,6 +1985,9 @@
       // line lands exactly on the right margin.
       const availW = p5Instance.width - 2 * margin;
       const polys = [];
+      const cells = new Set(); // hinted: occupied cells "col,row" (union of glyph bitmaps)
+      const ppem = circlePpem();
+      if (hinted && ftTimingPending) { ftTimingPending = false; logFreeTypeTiming(); }
       for (let i = 0; i < lines.length; i++) {
         if (!lines[i]) continue;
         const baselineY = firstBaseline + i * lineHeight;
@@ -1969,7 +1996,9 @@
         if (state.align === 'center') originX = margin + (availW - lineW) / 2;
         else if (state.align === 'right') originX = margin + (availW - lineW);
         if (originX < margin) originX = margin; // never offset left of the margin
-        if (circle) {
+        if (hinted) {
+          addLineHintedCells(lines[i], originX, Math.round(baselineY / step), scale, step, ppem, cells);
+        } else if (circle) {
           const by = snap(baselineY);
           addLinePolygonsSnapped(lines[i], originX, by, scale, step, zones, tol, polys);
           for (const z of zones) circleZoneLines.push(by - Math.round((z.v * scale) / step) * step);
@@ -1977,10 +2006,58 @@
           addLinePolygons(lines[i], originX, baselineY, scale, polys);
         }
       }
+      if (hinted) { dotsFromCells(cells, step); return; }
       if (!polys.length) return;
 
       if (circle) { buildCircleMask(polys); return; }
       currentLines = linesFromPolygons(polys);
+    }
+
+    // Circle mode, FreeType engine: same fontkit run and pen walk as
+    // addLinePolygons, but each glyph is FreeType's autohinted 1-bit bitmap
+    // at `ppem` (one pixel = one grid cell). The glyph's exact pen x snaps to
+    // the nearest grid line -> origin column; the baseline is grid row
+    // `baselineRow`. Set bit (c, r) -> cell (originCol + left + c,
+    // baselineRow - top + r). Cells are collected in `cells` (a Set, so
+    // overlapping bitmaps union). Advances stay exact: nothing drifts.
+    function addLineHintedCells(text, originX, baselineRow, scale, step, ppem, cells) {
+      const run = fontInstance.layout(text);
+      let penX = 0;
+      for (let i = 0; i < run.glyphs.length; i++) {
+        const glyph = run.glyphs[i];
+        const pos = run.positions[i];
+        const gx = originX + (penX + pos.xOffset) * scale; // exact, canvas px
+        penX += pos.xAdvance;
+        const bm = getHintedGlyph(glyph.id, ppem);
+        if (!bm || !bm.width || !bm.rows) continue;
+        const col0 = Math.round(gx / step) + bm.left;
+        // yOffset (mark positioning, font units, y up) rounded to whole cells.
+        const row0 = baselineRow - Math.round((pos.yOffset * scale) / step) - bm.top;
+        let any = false;
+        for (let r = 0; r < bm.rows; r++) {
+          const rowBytes = r * bm.pitch;
+          for (let c = 0; c < bm.width; c++) {
+            if (bm.bits[rowBytes + (c >> 3)] & (0x80 >> (c & 7))) { cells.add(`${col0 + c},${row0 + r}`); any = true; }
+          }
+        }
+        if (any && DEBUG_GRID) {
+          hintedGlyphBoxes.push({ left: col0 * step, top: row0 * step, right: (col0 + bm.width) * step, bottom: (row0 + bm.rows) * step });
+        }
+      }
+    }
+
+    // Occupied cells -> currentDots (cell centres), skipping cells whose
+    // centre is off the canvas (as the outline engine does).
+    function dotsFromCells(cells, step) {
+      const w = p5Instance.width, h = p5Instance.height;
+      const r = state.diameter / 2;
+      for (const key of cells) {
+        const comma = key.indexOf(',');
+        const x = (Number(key.slice(0, comma)) + 0.5) * step;
+        const y = (Number(key.slice(comma + 1)) + 0.5) * step;
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        currentDots.push({ x, y, r });
+      }
     }
 
     // Circle-mode twin of addLinePolygons: same fontkit run and pen walk,
@@ -2298,7 +2375,9 @@
       }
     }
 
-    // Debug overlay (DEBUG_GRID): the mask at partial opacity, the grid
+    // Debug overlay (DEBUG_GRID). Mask, fitted boxes and zone lines exist
+    // only for the outline engine; the FreeType engine adds faint bitmap
+    // boxes instead. Common: the mask at partial opacity, the grid
     // lines through the nodes (k * step) and a dot at every cell centre
     // ((k + 0.5) * step). Drawn with the native context in CSS px.
     function drawCircleDebug(p) {
@@ -2321,7 +2400,12 @@
       for (let y = step / 2; y < h; y += step) {
         for (let x = step / 2; x < w; x += step) ctx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
       }
-      // Fitted glyph boxes (all four edges on grid lines after fitting).
+      // FreeType engine: each glyph's bitmap box (on grid lines).
+      ctx.strokeStyle = 'rgba(0, 160, 80, 0.25)';
+      for (const b of hintedGlyphBoxes) {
+        ctx.strokeRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
+      }
+      // Outline engine: fitted glyph boxes (all four edges on grid lines).
       ctx.strokeStyle = 'rgba(0, 160, 80, 0.45)';
       for (const b of fittedGlyphBoxes) {
         ctx.strokeRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
@@ -2809,10 +2893,11 @@
       // Parse first, commit after: if the new file is corrupt, the
       // previously loaded font (if any) stays fully intact — state, UI,
       // @font-face and axis sliders are only touched on success.
-      let parsed;
+      let parsed, bytes;
       try {
         const buf = await file.arrayBuffer();
-        parsed = fontkit.create(new Uint8Array(buf));
+        bytes = new Uint8Array(buf);
+        parsed = fontkit.create(bytes);
         // A font collection (.ttc) resolves to its first face.
         if (typeof parsed.layout !== 'function' && parsed.fonts) {
           parsed = parsed.fonts[0];
@@ -2847,6 +2932,8 @@
       // UI half-updated.
       try {
         font = parsed;
+        fontBytes = bytes;
+        freetypeFontChanged(); // drop the old FreeType face (+ new one in Circle mode)
         fontError.hidden = true;
 
         injectFontFace(file);
@@ -3755,6 +3842,173 @@
       if (!font) { fontInstance = null; return; }
       const hasAxes = font.variationAxes && Object.keys(font.variationAxes).length;
       fontInstance = hasAxes ? font.getVariation(state.axes) : font;
+      applyFreeTypeAxes(); // keep the FreeType face on the same instance
+    }
+
+    // =========================================================
+    // FreeType (hinted 1-bit glyph bitmaps for Circle mode)
+    // =========================================================
+    // Vendored @zkl2333/freetype-wasm@2.14.3 (FreeType 2.14.3; see
+    // vendor/LICENSES.md). Loaded lazily — the module (~360 KB gzip WASM) is
+    // only fetched the first time Circle mode is used, never in Line mode.
+    // One module instance per session; one face per loaded font, built from
+    // the font file's bytes. Layout and advances stay with fontkit: FreeType
+    // only supplies per-glyph bitmaps (autohinted, mono) via getHintedGlyph.
+    let ftPromise = null;        // Promise<FreeType>: module init, started once
+    let ft = null;               // FreeType instance once initialised
+    let FT = null;               // FreeType constants (load flags, render modes)
+    let ftSetVar = null;         // cwrap'd FT_Set_Var_Design_Coordinates
+    let ftFace = null;           // face for ftFaceBytes
+    let ftFaceBytes = null;      // the fontBytes ftFace was built from
+    let ftAxesKey = '';          // axis values currently applied to ftFace
+    let ftPpem = 0;              // pixel size currently set on ftFace
+    const ftGlyphCache = new Map(); // `${glyphId}|${ppem}|${axesKey}` -> bitmap
+    let ftInitFailed = false;    // init failed: Circle falls back to 'outline'
+    let ftTimingPending = false; // DEBUG_GRID: log glyph timing on the next build
+
+    function loadFreeType() {
+      if (!ftPromise) {
+        ftPromise = (async () => {
+          const t0 = performance.now();
+          const mod = await import('./vendor/freetype/index.mjs');
+          const inst = await mod.default(); // fetches freetype.wasm next to the module
+          FT = mod.FT;
+          ftSetVar = inst.module.cwrap('FT_Set_Var_Design_Coordinates', 'number', ['number', 'number', 'number']);
+          ft = inst;
+          if (DEBUG_GRID) console.log(`[FreeType] init ${(performance.now() - t0).toFixed(1)} ms (FreeType ${inst.version().join('.')})`);
+          return inst;
+        })();
+        // A failed init only disables hinted bitmaps: Circle mode falls back
+        // to the outline engine (circleEngine()).
+        ftPromise.catch((err) => {
+          ftInitFailed = true;
+          console.error('[FreeType] init failed — Circle mode falls back to the outline engine', err);
+        });
+      }
+      return ftPromise;
+    }
+
+    // The engine Circle mode actually uses right now: CIRCLE_ENGINE, unless
+    // FreeType failed (init, or the face for this font) -> 'outline'.
+    function circleEngine() {
+      if (CIRCLE_ENGINE !== 'freetype' || ftInitFailed) return 'outline';
+      if (ft && fontBytes && ftFaceBytes === fontBytes && !ftFace) return 'outline'; // face failed
+      return 'freetype';
+    }
+
+    // Circle mode (freetype engine) needs a face. If the module is ready the
+    // face is built synchronously (the caller's rebuild uses it); otherwise
+    // the module is loaded once and the pattern is rebuilt when it's ready
+    // (or, if init fails, rebuilt with the outline fallback). Safe to call
+    // repeatedly.
+    function ensureFreeType() {
+      if (CIRCLE_ENGINE !== 'freetype' || state.mode !== 'circle' || !fontBytes) return;
+      if (ft) { syncFreeTypeFace(); return; }
+      loadFreeType().then(() => {
+        // The font or mode may have changed while the module loaded.
+        if (state.mode !== 'circle' || !fontBytes) return;
+        syncFreeTypeFace();
+        rebuildPattern();
+      }, () => { if (state.mode === 'circle') rebuildPattern(); });
+    }
+
+    // Build the face for fontBytes if it isn't the current one.
+    function syncFreeTypeFace() {
+      if (!ft || ftFaceBytes === fontBytes) return;
+      disposeFreeTypeFace();
+      try {
+        ftFace = ft.newFace(fontBytes);
+        ftFaceBytes = fontBytes;
+      } catch (err) {
+        console.error('[FreeType] face creation failed — Circle mode uses the outline engine for this font', err);
+        ftFace = null;
+        ftFaceBytes = fontBytes; // don't retry the same bytes on every call
+        return;
+      }
+      applyFreeTypeAxes();
+      ftTimingPending = DEBUG_GRID;
+    }
+
+    function disposeFreeTypeFace() {
+      if (ftFace) ftFace.destroy();
+      ftFace = null;
+      ftFaceBytes = null;
+      ftAxesKey = '';
+      ftPpem = 0;
+      ftGlyphCache.clear();
+    }
+
+    // Called once per committed font: free the old face now; build the new
+    // one right away only if we're already in Circle mode.
+    function freetypeFontChanged() {
+      disposeFreeTypeFace();
+      ensureFreeType();
+    }
+
+    // Apply state.axes to the face (FT_Set_Var_Design_Coordinates, axes in
+    // fvar order = fontkit's variationAxes key order; 16.16 fixed point).
+    function applyFreeTypeAxes() {
+      if (!ftFace || ftFaceBytes !== fontBytes || !font) return;
+      const axes = font.variationAxes ? Object.entries(font.variationAxes) : [];
+      if (!axes.length) return;
+      const values = axes.map(([tag, ax]) => state.axes[tag] ?? ax.default);
+      const key = values.join(',');
+      if (key === ftAxesKey) return;
+      const m = ft.module;
+      const p = m._malloc(4 * values.length);
+      values.forEach((v, i) => m.setValue(p + 4 * i, Math.round(v * 65536), 'i32'));
+      const err = ftSetVar(ftFace.ptr, values.length, p);
+      m._free(p);
+      if (err) console.error('[FreeType] FT_Set_Var_Design_Coordinates error', err);
+      ftAxesKey = key;
+      ftPpem = 0; // re-set the size so the instance's CVT/prep apply
+      ftGlyphCache.clear();
+    }
+
+    // Hinted 1-bit bitmap of one glyph (fontkit glyph id) at `ppem`, rendered
+    // with FreeType's autohinter: LOAD_TARGET_MONO | LOAD_FORCE_AUTOHINT,
+    // RENDER_MODE_MONO. Returns null until FreeType + face are ready.
+    //   bits:  packed rows, MSB first, `pitch` bytes per row (top row first);
+    //          pixel (x, y) is set iff bits[y * pitch + (x >> 3)] & (0x80 >> (x & 7))
+    //   width, rows: bitmap size in pixels (FreeType gives empty glyphs,
+    //          e.g. space, a blank 1x1 bitmap)
+    //   left:  bitmap_left — x of column 0 relative to the glyph origin
+    //   top:   bitmap_top  — rows above the baseline of row 0 (y up)
+    function getHintedGlyph(glyphId, ppem) {
+      if (!ftFace) return null;
+      ppem = Math.max(1, Math.round(ppem));
+      const key = `${glyphId}|${ppem}|${ftAxesKey}`;
+      const hit = ftGlyphCache.get(key);
+      if (hit) return hit;
+      if (ppem !== ftPpem) { ftFace.setPixelSize(ppem); ftPpem = ppem; }
+      let res;
+      try {
+        const g = ftFace.loadGlyph({
+          index: glyphId,
+          flags: FT.LOAD_TARGET_MONO | FT.LOAD_FORCE_AUTOHINT,
+          renderMode: FT.RENDER_MODE_MONO,
+        });
+        // Mono bitmaps from FreeType's renderer flow downward (pitch > 0).
+        res = { bits: g.buffer, pitch: Math.abs(g.pitch), width: g.width, rows: g.rows, left: g.bitmapLeft, top: g.bitmapTop };
+      } catch (err) {
+        console.warn('[FreeType] glyph', glyphId, err);
+        res = null;
+      }
+      ftGlyphCache.set(key, res);
+      return res;
+    }
+
+    // DEBUG_GRID only (temporary): time rendering every glyph of the current
+    // text once, uncached, at the current Circle ppem.
+    function logFreeTypeTiming() {
+      if (!ftFace || !fontInstance) return;
+      const ppem = circlePpem();
+      const glyphs = textInput.value.split('\n').flatMap((line) => fontInstance.layout(line).glyphs);
+      ftGlyphCache.clear();
+      const t0 = performance.now();
+      let ink = 0;
+      for (const g of glyphs) { const b = getHintedGlyph(g.id, ppem); if (b && b.bits.some((v) => v)) ink++; }
+      console.log(`[FreeType] ${glyphs.length} glyphs (${ftGlyphCache.size} unique, ${ink} with ink) @ ${ppem} ppem: ${(performance.now() - t0).toFixed(1)} ms`);
     }
 
     // Mirror the axis values onto the textarea overlay via CSS so the
@@ -3966,7 +4220,7 @@
         else if (state.mode === 'circle') resetCircleShape();
         applyModeUI();
         expandBtn.disabled = state.mode !== 'line';
-        rebuildPattern();
+        rebuildPattern(); // first Circle activation also starts loading FreeType
       });
     });
 
