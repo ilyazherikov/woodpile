@@ -1289,7 +1289,8 @@
           <!-- Variable-font axis sliders are injected here at load time -->
           <div id="axes-container"></div>
 
-          <!-- Line-mode shape controls -->
+          <!-- Line-mode shape controls. The sliders' value attributes are the
+               defaults (read back via defaultValue on load and on reset). -->
           <div class="control" data-mode="line">
             <div class="field-row">
               <div class="label-wrap">
@@ -1325,7 +1326,7 @@
           </div>
 
           <!-- Circle-mode shape controls. The sliders' value attributes are
-               the defaults (read back via defaultValue on reset). -->
+               the defaults (read back via defaultValue on load and on reset). -->
           <div class="control" data-mode="circle" style="display: none">
             <div class="field-row">
               <div class="label-wrap">
@@ -1527,8 +1528,8 @@
       getBodies,
       destroyPhysics,
       setBodyProperty,
-      captureState as captureBodies,
-      restoreState as restoreBodies,
+      captureState,
+      restoreState,
     } from './physics.js';
 
     // fontkit (ESM, browser-ready): parses fonts, shapes text, and —
@@ -1540,7 +1541,7 @@
     // ---------------- Constants ----------------
     const CURVE_STEPS = 8; // bezier flattening resolution
     // Circle mode debug: overlay the grid lines, cell centres and each
-    // glyph's bitmap frame; log FreeType init / glyph timings to the console.
+    // glyph's bitmap frame; log the FreeType init time to the console.
     const DEBUG_GRID = false;
 
     // Single sources of truth for the app's defaults. Initial state, the DOM
@@ -1564,13 +1565,14 @@
     const state = {
       fontSize: TEXT_DEFAULTS.fontSize,
       lineHeightPct: TEXT_DEFAULTS.lineHeightPct, // % of font size
-      thickness: 3,
-      gap: 3,
-      angle: 0,          // pattern rotation in degrees (0 = horizontal)
+      // Shape params (null here) are seeded from their sliders' defaultValue.
+      thickness: null,   // line thickness px
+      gap: null,         // line gap px
+      angle: null,       // pattern rotation in degrees (0 = horizontal)
       align: 'left',     // 'left' | 'center' | 'right' — per-line alignment
       mode: 'line',      // fill mode: 'line' | 'circle' ('diamond' not yet)
-      diameter: null,    // circle diameter px  — seeded from the slider's
-      circleGap: null,   // circle gap px       — defaultValue (below)
+      diameter: null,    // circle diameter px
+      circleGap: null,   // circle gap px
       bgColor: COLOR_DEFAULTS.bg,     // canvas background (cross-step)
       textColor: COLOR_DEFAULTS.text, // pattern fill      (cross-step)
       axes: {},          // { axisTag: value } for variable fonts
@@ -1587,7 +1589,6 @@
     let hintedGlyphBoxes = [];  // circle mode: glyph bitmap frames (DEBUG_GRID only)
     let circleBuiltKey = null;  // circle mode: cache key of the last build
     let circleBuiltInst = null; //   ...and the fontInstance it was built with
-    let lastGoodText = '';      // last textarea value that fit vertically
 
     // Slider id -> { value, decimals } for the physics controls. The single
     // source of truth for physics defaults: physicsConfig below and the
@@ -1908,8 +1909,9 @@
 
     // Rebuild the pattern from the current text, font, size, axes and
     // pattern sliders: Line mode -> glyph-clipped line rectangles in
-    // currentLines (drawn each frame and fed to Expand); Circle mode ->
-    // currentDots from FreeType glyph bitmaps (pre-rendered into dotsLayer).
+    // currentLines (drawn each frame); Circle mode -> currentDots from
+    // FreeType glyph bitmaps (pre-rendered into dotsLayer). Go to physics
+    // turns either into bodies.
     function rebuildPattern() {
       // Circle mode: make sure FreeType and the face are (being) prepared,
       // so the cache key below sees whether the face is ready.
@@ -1926,7 +1928,6 @@
       circleBuiltKey = null;
       circleBuiltInst = null;
       if (!fontInstance) { renderDotsLayer(); return; }
-      if (state.mode !== 'line' && state.mode !== 'circle') return;
       if (key !== null) {
         // Mark as built up front so every exit below (including "no ink")
         // is cached too; the dots layer is repainted on all of them.
@@ -1984,7 +1985,6 @@
       const polys = []; // line mode: every (variation-applied) glyph contour
       const cells = new Set(); // circle mode: occupied cells "col,row" (union of glyph bitmaps)
       const ppem = circlePpem();
-      if (circle && ftTimingPending) { ftTimingPending = false; logFreeTypeTiming(); }
       for (let i = 0; i < lines.length; i++) {
         if (!lines[i]) continue;
         const baselineY = firstBaseline + i * lineHeight;
@@ -2246,26 +2246,6 @@
     const HISTORY_LIMIT = 50;
     let pendingSnapshot = null;
 
-    // History snapshots wrap physics.js's body snapshot with the fill mode
-    // and circle parameters. (Step-1 controls are disabled while physics
-    // runs, so today these fields never differ between snapshots; they are
-    // carried so history stays complete once other modes reach physics.)
-    function captureState() {
-      return {
-        bodies: captureBodies(),
-        mode: state.mode,
-        diameter: state.diameter,
-        circleGap: state.circleGap,
-      };
-    }
-    function restoreState(snap) {
-      if (!snap) return;
-      state.mode = snap.mode;
-      setCircleShape(snap.diameter, snap.circleGap);
-      applyModeUI();
-      restoreBodies(snap.bodies);
-    }
-
     // =========================================================
     // p5 sketch (instance mode so it cohabits with ES modules).
     // =========================================================
@@ -2286,7 +2266,6 @@
         if (font && !state.expanded) {
           const fitted = truncateToFit(textInput.value);
           if (fitted !== textInput.value) textInput.value = fitted;
-          lastGoodText = textInput.value;
           rebuildPattern();
         }
       };
@@ -2466,7 +2445,10 @@
     const circleGapVal = document.getElementById('circleGap-val');
     const modeButtons = document.querySelectorAll('#mode-selector .seg-item');
 
-    // Circle params start at the sliders' HTML defaults (single source).
+    // Shape params start at the sliders' HTML defaults (single source).
+    state.thickness = Number(thicknessInput.defaultValue);
+    state.gap = Number(gapInput.defaultValue);
+    state.angle = Number(angleInput.defaultValue);
     state.diameter = Number(circleDiameterInput.defaultValue);
     state.circleGap = Number(circleGapInput.defaultValue);
 
@@ -3001,7 +2983,10 @@
     }
     fontFilterRow.querySelectorAll('.font-chip').forEach((c, i) => { c.dataset.order = i; });
     const fontFiltersToggle = document.getElementById('font-filters-toggle');
-    const CHIP_ROW_COLLAPSED = 28;   // keep in sync with --font-chip-height
+    // Collapsed row height in px, read from the CSS variable (single source).
+    const CHIP_ROW_COLLAPSED = parseFloat(
+      getComputedStyle(fontFilterRow).getPropertyValue('--font-chip-height')
+    );
     function setFiltersExpanded(open) {
       fontFilters.classList.toggle('is-expanded', open);
       fontFilterRow.style.maxHeight = `${open ? fontFilterRow.scrollHeight : CHIP_ROW_COLLAPSED}px`;
@@ -3115,12 +3100,6 @@
       btn.textContent = action.label;
       li.append(t, d, btn);
       return li;
-    }
-    function showResultsMessage(text, action) {
-      shownRows = [];
-      activeIdx = -1;
-      fontResults.replaceChildren(makeNote('font-empty', text, action));
-      openResults();
     }
     function setActive(idx, scroll = true) {
       const prev = fontResults.querySelector('[aria-selected="true"]');
@@ -3624,7 +3603,6 @@
     let ftPpem = 0;              // pixel size currently set on ftFace
     const ftGlyphCache = new Map(); // `${glyphId}|${ppem}|${axesKey}` -> bitmap
     let ftInitFailed = false;    // init failed: Circle mode shows an error, no dots
-    let ftTimingPending = false; // DEBUG_GRID: log glyph timing on the next build
 
     function loadFreeType() {
       if (!ftPromise) {
@@ -3693,7 +3671,6 @@
         return;
       }
       applyFreeTypeAxes();
-      ftTimingPending = DEBUG_GRID;
     }
 
     function disposeFreeTypeFace() {
@@ -3761,6 +3738,8 @@
         // lsb_delta / rsb_delta aren't exposed by the wrapper: read them from
         // the glyph slot. Offsets 144 / 148 in the wasm32 FT_GlyphSlotRec
         // (FreeType 2.14.3; verified against sizeof 160 from offsets.mjs).
+        // Re-check both offsets whenever vendor/freetype is updated: the
+        // sizeof guard below doesn't catch fields moving within the struct.
         let lsbDelta = 0, rsbDelta = 0;
         if (ft.offsets.FT_GlyphSlotRec.sizeof === 160) {
           const m = ft.module;
@@ -3780,19 +3759,6 @@
       }
       ftGlyphCache.set(key, res);
       return res;
-    }
-
-    // DEBUG_GRID only (temporary): time rendering every glyph of the current
-    // text once, uncached, at the current Circle ppem.
-    function logFreeTypeTiming() {
-      if (!ftFace || !fontInstance) return;
-      const ppem = circlePpem();
-      const glyphs = textInput.value.split('\n').flatMap((line) => fontInstance.layout(line).glyphs);
-      ftGlyphCache.clear();
-      const t0 = performance.now();
-      let ink = 0;
-      for (const g of glyphs) { const b = getHintedGlyph(g.id, ppem); if (b && b.bits.some((v) => v)) ink++; }
-      console.log(`[FreeType] ${glyphs.length} glyphs (${ftGlyphCache.size} unique, ${ink} with ink) @ ${ppem} ppem: ${(performance.now() - t0).toFixed(1)} ms`);
     }
 
     // Mirror the axis values onto the textarea overlay via CSS so the
@@ -3824,15 +3790,15 @@
       applyVariationCSS();
     }
 
-    // Reset the five non-axis Tier-1 sliders (font size, line height,
-    // thickness, gap, angle) — plus their number fields and the caret's
-    // font metrics — to defaults. Shared by "Reset settings" and the
-    // Clear-to-defaults path. Does NOT touch axes, text, or physics.
-    // Line-mode shape params (thickness, gap, angle) -> defaults.
+    // Line-mode shape params (thickness, gap, angle) + their sliders/number
+    // fields -> the sliders' HTML defaults (no rebuild).
     function resetLineShape() {
-      state.thickness = 3; thicknessInput.value = '3'; thicknessVal.value = '3';
-      state.gap = 3; gapInput.value = '3'; gapVal.value = '3';
-      state.angle = 0; angleInput.value = '0'; angleVal.value = '0';
+      thicknessInput.value = thicknessVal.value = thicknessInput.defaultValue;
+      gapInput.value = gapVal.value = gapInput.defaultValue;
+      angleInput.value = angleVal.value = angleInput.defaultValue;
+      state.thickness = Number(thicknessInput.defaultValue);
+      state.gap = Number(gapInput.defaultValue);
+      state.angle = Number(angleInput.defaultValue);
       [thicknessInput, gapInput, angleInput].forEach(paintRangeFill);
     }
 
@@ -4014,13 +3980,10 @@
     // fits, and the caret is clamped into the shorter text.
     textInput.addEventListener('input', () => {
       const val = textInput.value;
-      if (fitsVertically(val)) {
-        lastGoodText = val;                 // accept as-is
-      } else {
+      if (!fitsVertically(val)) {
         const caret = textInput.selectionStart;
         const fitted = truncateToFit(val);
         textInput.value = fitted;
-        lastGoodText = fitted;
         // Clamp caret into the new (shorter) text.
         const pos = Math.min(caret, fitted.length);
         textInput.setSelectionRange(pos, pos);
@@ -4272,7 +4235,7 @@
     });
 
     // =========================================================
-    // Physics section wiring (unchanged behavior)
+    // Physics section wiring
     // =========================================================
     function setPhysicsValue(key, value) {
       const decimals = PHYSICS_DEFAULTS[key].decimals;
