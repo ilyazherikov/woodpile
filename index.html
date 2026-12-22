@@ -1414,6 +1414,16 @@
             <input type="range" id="mouseForceScale" min="0.1" max="2.0" step="0.1" value="0.2" disabled aria-label="Cursor force"/>
           </div>
 
+          <div class="control">
+            <div class="field-row">
+              <div class="label-wrap">
+                <label for="brushSize">Brush size</label>
+              </div>
+              <input type="number" class="num-input" id="brushSize-val" min="10" max="150" step="1" value="90" disabled aria-label="Brush size value"/>
+            </div>
+            <input type="range" id="brushSize" min="10" max="150" step="1" value="90" disabled aria-label="Brush size"/>
+          </div>
+
           <div class="control" data-mode="line">
             <div class="field-row">
               <div class="label-wrap">
@@ -1591,22 +1601,46 @@
     let circleBuiltInst = null; //   ...and the fontInstance it was built with
 
     // Slider id -> { value, decimals } for the physics controls. The single
-    // source of truth for physics defaults: physicsConfig below and the
-    // "Reset settings" handler both read from here.
+    // source of truth for physics defaults: physicsConfig below, "Go to
+    // physics" and the "Reset settings" handler all read from here.
+    // Entries with `byMode` have per-fill-mode { min, max, value } instead of
+    // one value; "Go to physics" applies the current mode's range + value.
+    // Line mode numbers must stay as they are (Line behaviour at defaults).
     const PHYSICS_DEFAULTS = {
       frictionAir: { value: 0.4, decimals: 2 },
       restitution: { value: 0.3, decimals: 1 },
       friction: { value: 0.1, decimals: 1 },
-      mouseForceScale: { value: 0.2, decimals: 1 },
+      mouseForceScale: {
+        decimals: 1,
+        byMode: {
+          line:   { min: 0.1, max: 2.0, value: 0.2 },
+          circle: { min: 0.5, max: 2.0, value: 1.0 },
+        },
+      },
+      // Cursor push radius, px (read live by applyMouseForce).
+      brushSize: {
+        decimals: 0,
+        byMode: {
+          line:   { min: 10, max: 150, value: 90 },
+          circle: { min: 10, max: 150, value: 40 },
+        },
+      },
       spin: { value: 0.8, decimals: 2 },
     };
+
+    // Default value of a physics control for a fill mode.
+    function physicsDefault(key, mode) {
+      const def = PHYSICS_DEFAULTS[key];
+      return def.byMode ? def.byMode[mode].value : def.value;
+    }
 
     // Live physics tuning, derived from the defaults above (same flat
     // { key: number } shape the engine expects). physics.js keeps this exact
     // object by reference and reads it live, so it is mutated in place by
-    // setBodyProperty / the mouseForceScale slider — never reassigned.
+    // setBodyProperty / the mouseForceScale and brushSize sliders — never
+    // reassigned.
     const physicsConfig = Object.fromEntries(
-      Object.entries(PHYSICS_DEFAULTS).map(([key, meta]) => [key, meta.value])
+      Object.keys(PHYSICS_DEFAULTS).map((key) => [key, physicsDefault(key, state.mode)])
     );
 
     // =========================================================
@@ -2251,11 +2285,16 @@
     // =========================================================
     const sketch = (p) => {
       let host;
+      let pointerOverCanvas = false; // brush ring visibility
 
       p.setup = () => {
         host = document.getElementById('canvas-host');
         const c = p.createCanvas(host.clientWidth, host.clientHeight);
         c.parent(host);
+        // Track hover for the brush ring (p.mouseX keeps its last value
+        // after the pointer leaves, so it can't tell us this by itself).
+        c.elt.addEventListener('pointerenter', () => { pointerOverCanvas = true; });
+        c.elt.addEventListener('pointerleave', () => { pointerOverCanvas = false; });
         p.rectMode(p.CENTER);
         p.noStroke();
       };
@@ -2315,8 +2354,23 @@
             p.pop();
           }
         }
+        if (physicsActive && pointerOverCanvas) drawBrushRing(p);
         if (DEBUG_GRID) drawPerfOverlay(p, bodyCount);
       };
+
+      // Brush ring: thin outline of the push radius centred on the cursor,
+      // drawn on top of the bodies (Step 2 only; the system cursor stays).
+      function drawBrushRing(p) {
+        const ctx = p.drawingContext;
+        ctx.save();
+        ctx.globalAlpha = 0.35;
+        ctx.strokeStyle = state.textColor;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(p.mouseX, p.mouseY, physicsConfig.brushSize, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
 
       // p5 listens on the window, so mouse events also fire for clicks on
       // the sidebar. Only presses that start ON the canvas count as a drag
@@ -2493,9 +2547,14 @@
         resetSettingsBtn, expandBtn,
         ...axesContainer.querySelectorAll('.axis-input'),
         ...document.querySelectorAll('#align-selector .seg-item'),
-        // Diamond stays permanently disabled (set in the HTML).
-        ...document.querySelectorAll('#mode-selector .seg-item:not([data-mode="diamond"])'),
+        ...modeSwitchButtons(),
       ];
+    }
+    // The fill-mode switcher is Tier 1, but also stays enabled in Step 2:
+    // switching there rolls back to Step 1 (see the mode-selector handler).
+    // Diamond stays permanently disabled (set in the HTML).
+    function modeSwitchButtons() {
+      return document.querySelectorAll('#mode-selector .seg-item:not([data-mode="diamond"])');
     }
     function setTier1Enabled(en) {
       tier1Controls().forEach((c) => (c.disabled = !en));
@@ -3959,12 +4018,15 @@
       rebuildPattern();
     });
 
-    // ---- Fill-mode selector (Tier 1) ----
+    // ---- Fill-mode selector (Tier 1; also live in Step 2) ----
     // Switching keeps every text parameter (size, line height, axes,
-    // alignment) and resets the newly selected mode's shape params.
+    // alignment) and resets the newly selected mode's shape params. In
+    // Step 2 it first rolls back to Step 1 (bodies discarded), so the new
+    // mode starts from its static pattern with default shape params.
     modeButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
         if (btn.disabled || btn.dataset.mode === state.mode) return;
+        if (state.expanded) returnToStep1();
         state.mode = btn.dataset.mode;
         if (state.mode === 'line') resetLineShape();
         else if (state.mode === 'circle') resetCircleShape();
@@ -4001,11 +4063,11 @@
     expandBtn.addEventListener('click', () => {
       if (state.expanded || !font || !PHYSICS_MODES.includes(state.mode)) return;
       rebuildPattern();
+      if (state.mode === 'circle' ? !currentDots.length : !currentLines.length) return;
+      applyModePhysicsSettings(); // per-mode Cursor force / Brush size
       if (state.mode === 'circle') {
-        if (!currentDots.length) return; // nothing to drop (or FreeType still loading)
         initPhysics(currentDots, physicsConfig, 'circle');
       } else {
-        if (!currentLines.length) return; // nothing to outline
         initPhysics(currentLines, physicsConfig);
       }
       undoStack.length = 0; redoStack.length = 0; pendingSnapshot = null;
@@ -4014,6 +4076,7 @@
 
       textInput.hidden = true;
       setTier1Enabled(false);
+      modeSwitchButtons().forEach((b) => (b.disabled = false)); // see modeSwitchButtons
       setTier2Enabled(true);
       showStep(2); // collapse Step 1 (with go-back strip), open Step 2
     });
@@ -4240,8 +4303,8 @@
     function setPhysicsValue(key, value) {
       const decimals = PHYSICS_DEFAULTS[key].decimals;
       document.getElementById(`${key}-val`).value = value.toFixed(decimals);
-      if (key === 'mouseForceScale') {
-        physicsConfig.mouseForceScale = value; // read live by applyMouseForce
+      if (key === 'mouseForceScale' || key === 'brushSize') {
+        physicsConfig[key] = value; // read live by applyMouseForce
       } else {
         setBodyProperty(key, value); // apply to live bodies + update config
       }
@@ -4254,11 +4317,30 @@
       });
     });
 
+    // Reset every physics control to the current fill mode's default.
     function resetPhysicsToDefaults() {
-      Object.entries(PHYSICS_DEFAULTS).forEach(([key, def]) => {
+      Object.keys(PHYSICS_DEFAULTS).forEach((key) => {
         const el = document.getElementById(key);
-        el.value = String(def.value);
-        setPhysicsValue(key, def.value);
+        const value = physicsDefault(key, state.mode);
+        el.value = String(value);
+        setPhysicsValue(key, value);
+        paintRangeFill(el);
+      });
+    }
+
+    // Apply the current fill mode's range and default to the per-mode
+    // physics controls (slider + its number field; the number field's
+    // clamping reads the slider's min/max). Called by "Go to physics".
+    function applyModePhysicsSettings() {
+      Object.entries(PHYSICS_DEFAULTS).forEach(([key, def]) => {
+        if (!def.byMode) return;
+        const { min, max, value } = def.byMode[state.mode];
+        const el = document.getElementById(key);
+        const num = document.getElementById(`${key}-val`);
+        el.min = num.min = String(min);
+        el.max = num.max = String(max);
+        el.value = String(value);
+        setPhysicsValue(key, value);
         paintRangeFill(el);
       });
     }

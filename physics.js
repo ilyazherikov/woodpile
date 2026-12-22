@@ -24,13 +24,14 @@ const FORCE_K = 0.0009;  // base cursor force (per unit speed, per mass)
 // as far as line-segment ends visibly move (~24 px mean at the default
 // Cursor force 0.2 / Air resistance 0.4; measured on the same text).
 const CIRCLE_FORCE_K = 0.00225;
-const PUSH_RADIUS = 90;  // how close the cursor must be to push a body
+// Push radius (how close the cursor must be to push a body) is not a
+// constant: it's config.brushSize, read live like mouseForceScale.
 
 // --- Public API ---------------------------------------------------
 
 // Initialise the simulation from an array of items and a physics config
 // object. The config reference is retained, so later mutations (e.g.
-// mouseForceScale) are picked up live; for the per-body properties use
+// mouseForceScale, brushSize) are picked up live; for the per-body properties use
 // setBodyProperty() to push changes onto already-created bodies.
 //   shape 'rect'   (default): items are {x, y, w, h, angle?} rectangles;
 //   shape 'circle':           items are {x, y, r} circles, rotation locked.
@@ -111,7 +112,8 @@ export function setBodyProperty(prop, value) {
 
 // Push nearby bodies in the direction of cursor movement.
 // (mx, my) = current cursor position; (vx, vy) = cursor velocity.
-// Force magnitude scales with cursor speed and config.mouseForceScale.
+// Force magnitude scales with cursor speed and config.mouseForceScale;
+// only bodies within config.brushSize px of the cursor are pushed.
 export function applyMouseForce(mx, my, vx, vy) {
   if (!engine) return;
 
@@ -119,6 +121,7 @@ export function applyMouseForce(mx, my, vx, vy) {
   if (speed < 0.01) return; // cursor essentially still
 
   const userScale = config.mouseForceScale;
+  const radius = config.brushSize;
   const circle = shapeKind === 'circle';
   const k = circle ? CIRCLE_FORCE_K : FORCE_K;
 
@@ -126,12 +129,12 @@ export function applyMouseForce(mx, my, vx, vy) {
     const dx = body.position.x - mx;
     const dy = body.position.y - my;
     const dist = Math.hypot(dx, dy);
-    if (dist > PUSH_RADIUS) continue;
+    if (dist > radius) continue;
 
     // Force scales with cursor speed, body mass (consistent accel
     // across differently sized lines), distance falloff, and the
     // user-tunable multiplier.
-    const falloff = 1 - dist / PUSH_RADIUS; // stronger when closer
+    const falloff = 1 - dist / radius; // stronger when closer
     const scale = k * body.mass * falloff * userScale;
 
     // Rectangles: apply the force AT the cursor position rather than the
