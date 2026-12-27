@@ -432,6 +432,37 @@
     .num-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
     .num-input { -moz-appearance: textfield; appearance: textfield; }
 
+    /* On/off switch: a real checkbox, pinned right in a .field-row. */
+    .switch {
+      -webkit-appearance: none;
+      appearance: none;
+      flex: 0 0 auto;
+      position: relative;
+      width: 36px;
+      height: 20px;
+      margin: 0;
+      border-radius: 10px;
+      background: var(--slider-track);
+      cursor: pointer;
+      transition: background-color 0.12s ease;
+    }
+    .switch::before {
+      content: "";
+      position: absolute;
+      left: 2px;
+      top: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--seg-default-bg);
+      transition: transform 0.12s ease;
+    }
+    .switch:checked { background: var(--seg-selected-bg); }
+    .switch:checked::before { transform: translateX(16px); }
+    .switch:not(:checked):not(:disabled):hover { background: var(--slider-track-hover); }
+    .switch:checked:not(:disabled):hover { background: var(--seg-selected-bg-hover); }
+    .switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
     /* ===== Common settings block (colour inputs) =====
        Sits between the upload control and Step 1. */
     #common-settings {
@@ -1363,6 +1394,38 @@
             <input type="range" id="diamondAngle" min="30" max="120" step="1" value="60" disabled aria-label="Diamond angle"/>
           </div>
 
+          <div class="control" data-mode="diamond" style="display: none">
+            <div class="field-row">
+              <div class="label-wrap">
+                <label for="diamondShiftX">Shift X</label>
+                <span class="unit">%</span>
+              </div>
+              <input type="number" class="num-input" id="diamondShiftX-val" min="0" max="100" step="1" value="0" disabled aria-label="Cell shift x value"/>
+            </div>
+            <input type="range" id="diamondShiftX" min="0" max="100" step="1" value="0" disabled aria-label="Cell shift x"/>
+          </div>
+
+          <div class="control" data-mode="diamond" style="display: none">
+            <div class="field-row">
+              <div class="label-wrap">
+                <label for="diamondShiftY">Shift Y</label>
+                <span class="unit">%</span>
+              </div>
+              <input type="number" class="num-input" id="diamondShiftY-val" min="0" max="100" step="1" value="0" disabled aria-label="Cell shift y value"/>
+            </div>
+            <input type="range" id="diamondShiftY" min="0" max="100" step="1" value="0" disabled aria-label="Cell shift y"/>
+          </div>
+
+          <!-- Hides the grid overlay only; never affects the text. -->
+          <div class="control" data-mode="diamond" style="display: none">
+            <div class="field-row">
+              <div class="label-wrap">
+                <label for="diamondShowGrid">Show grid</label>
+              </div>
+              <input type="checkbox" role="switch" class="switch" id="diamondShowGrid" checked disabled/>
+            </div>
+          </div>
+
           <!-- Shown in Circle mode when FreeType (the dot renderer) fails. -->
           <div class="control circle-error" id="circle-error" data-mode="circle" role="alert" style="display: none" hidden>
             <div class="font-error-title">Can’t render dots</div>
@@ -1567,8 +1630,12 @@
     // Circle mode debug: overlay the grid lines, cell centres and each
     // glyph's bitmap frame; log the FreeType init time to the console.
     const DEBUG_GRID = false;
-    // Diamond mode: colour of the grid overlay (a visual guide only).
-    const DIAMOND_GRID_COLOR = '#FF5500';
+    // Opacity of the thin guides drawn over the pattern in the text colour:
+    // the physics brush ring and the Diamond grid.
+    const GUIDE_ALPHA = 0.35;
+    // Diamond mode: how far (px) every clip parallelogram is expanded outward,
+    // so antialiasing leaves no hairline gaps between neighbouring pieces.
+    const DIAMOND_SEAM_OVERLAP = 0.4;
 
     // Single sources of truth for the app's defaults. Initial state, the DOM
     // controls (seeded below) and "Reset settings" all derive from these, so
@@ -1601,6 +1668,9 @@
       circleGap: null,   // circle gap px
       diamondDistance: null, // px between neighbouring parallel grid lines (perpendicular)
       diamondAngle: null,    // rhombus top/bottom corner angle in degrees
+      diamondShiftX: null,   // cell content shift along ex, % of the cell
+      diamondShiftY: null,   // cell content shift along ey, % of the cell
+      diamondShowGrid: null, // grid overlay visible
       bgColor: COLOR_DEFAULTS.bg,     // canvas background (cross-step)
       textColor: COLOR_DEFAULTS.text, // pattern fill      (cross-step)
       axes: {},          // { axisTag: value } for variable fonts
@@ -1616,6 +1686,7 @@
     let currentDots = [];       // [{x,y,r}] circle-mode dots (cell centres)
     let hintedGlyphBoxes = [];  // circle mode: glyph bitmap frames (DEBUG_GRID only)
     let diamondTextPath = null; // diamond mode: Path2D of all glyph outlines (null = no ink)
+    let diamondTextBox = null;  // diamond mode: { left, top, right, bottom } around that path
     let circleBuiltKey = null;  // circle mode: cache key of the last build
     let circleBuiltInst = null; //   ...and the fontInstance it was built with
 
@@ -1719,13 +1790,16 @@
 
     // Append a fontkit glyph Path to a Path2D, mapping every point through
     // `tf` like pushGlyphPolygons, but keeping the native curves (exact,
-    // because `tf` is affine).
-    function addGlyphToPath2D(path, tf, out) {
+    // because `tf` is affine). Grows `box` around every point; curve control
+    // points included, so the box contains the ink but may be a bit larger.
+    function addGlyphToPath2D(path, tf, out, box) {
       for (const { command, args } of path.commands) {
         const pts = [];
         for (let i = 0; i < args.length; i += 2) {
           const p = tf(args[i], args[i + 1]);
           pts.push(p.x, p.y);
+          box.left = Math.min(box.left, p.x); box.right = Math.max(box.right, p.x);
+          box.top = Math.min(box.top, p.y); box.bottom = Math.max(box.bottom, p.y);
         }
         out[command](...pts); // fontkit's command names are the Path2D methods
       }
@@ -1751,6 +1825,65 @@
         y: height / 2 - (ex.y + ey.y) / 2,
       };
       return { ex, ey, origin };
+    }
+
+    // Extent of a canvas-space box in grid coordinates (i along ex, j along
+    // ey), for a diamondGrid() result.
+    function diamondRange({ ex, ey, origin }, { left, top, right, bottom }) {
+      const det = ex.x * ey.y - ex.y * ey.x;
+      const is = [], js = [];
+      for (const [x, y] of [[left, top], [right, top], [left, bottom], [right, bottom]]) {
+        const dx = x - origin.x, dy = y - origin.y;
+        is.push((dx * ey.y - dy * ey.x) / det);
+        js.push((ex.x * dy - ex.y * dx) / det);
+      }
+      return {
+        iMin: Math.min(...is), iMax: Math.max(...is),
+        jMin: Math.min(...js), jMax: Math.max(...js),
+      };
+    }
+
+    // Cells [i, j] touching a canvas-space box: inside its grid range, and
+    // the cell's own bounding box overlaps it (together an exact test).
+    function diamondCellsInBox(grid, box) {
+      const { ex, ey, origin } = grid;
+      const { iMin, iMax, jMin, jMax } = diamondRange(grid, box);
+      const cells = [];
+      for (let i = Math.floor(iMin); i <= iMax; i++) {
+        for (let j = Math.floor(jMin); j <= jMax; j++) {
+          // Left corner; the cell spans ex + ey to the right, ex up, ey down.
+          const x = origin.x + i * ex.x + j * ey.x;
+          const y = origin.y + i * ex.y + j * ey.y;
+          if (x > box.right || x + ex.x + ey.x < box.left) continue;
+          if (y + ex.y > box.bottom || y + ey.y < box.top) continue;
+          cells.push([i, j]);
+        }
+      }
+      return cells;
+    }
+
+    // Cell shift: every cell's content moves by sx * ex + sy * ey (sx, sy in
+    // 0..1) and wraps around inside the cell, which splits the cell into up
+    // to 4 zones. Pure; the zones are the same for all cells. Returns
+    // [{ u0, u1, v0, v1, dx, dy }]: the zone's range in cell coordinates and
+    // the canvas-space offset its content is moved by. Zero-size zones are
+    // left out, so 0% / 100% on both axes gives one full zone with no offset.
+    function diamondZones(sx, sy, { ex, ey }) {
+      const split = (s) => [
+        { from: s, to: 1, shift: s },
+        { from: 0, to: s, shift: s - 1 },
+      ].filter((z) => z.to > z.from);
+      const zones = [];
+      for (const u of split(sx)) {
+        for (const v of split(sy)) {
+          zones.push({
+            u0: u.from, u1: u.to, v0: v.from, v1: v.to,
+            dx: u.shift * ex.x + v.shift * ey.x,
+            dy: u.shift * ex.y + v.shift * ey.y,
+          });
+        }
+      }
+      return zones;
     }
 
     // Clip an infinite line to a set of polygons and return the spans
@@ -2016,6 +2149,7 @@
       currentDots = [];
       hintedGlyphBoxes = [];
       diamondTextPath = null;
+      diamondTextBox = null;
       circleBuiltKey = null;
       circleBuiltInst = null;
       if (!fontInstance) { renderDotsLayer(); return; }
@@ -2081,7 +2215,11 @@
       const ppem = circlePpem();
       // What to do with each glyph outline (line and diamond mode).
       const addGlyph = diamond
-        ? (path, tf) => addGlyphToPath2D(path, tf, (diamondTextPath ??= new Path2D()))
+        ? (path, tf) => {
+            diamondTextPath ??= new Path2D();
+            diamondTextBox ??= { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+            addGlyphToPath2D(path, tf, diamondTextPath, diamondTextBox);
+          }
         : (path, tf) => pushGlyphPolygons(path, tf, polys);
       for (let i = 0; i < lines.length; i++) {
         if (!lines[i]) continue;
@@ -2185,6 +2323,22 @@
       }
     }
 
+    // An empty offscreen p5.Graphics matching the main canvas's size and
+    // pixelDensity: `layer` itself, resized if needed, or a new one if null.
+    function clearedLayer(layer) {
+      const p = p5Instance, w = p.width, h = p.height, pd = p.pixelDensity();
+      if (!layer) {
+        layer = p.createGraphics(w, h);
+        layer.pixelDensity(pd);
+        layer.elt.style.display = 'none'; // offscreen only (never shown)
+      } else if (layer.width !== w || layer.height !== h || layer.pixelDensity() !== pd) {
+        layer.pixelDensity(pd);
+        layer.resizeCanvas(w, h);
+      }
+      layer.clear();
+      return layer;
+    }
+
     // ---- Circle-mode dots layer ----
     // currentDots pre-rendered into an offscreen p5.Graphics (same size and
     // pixelDensity as the main canvas), so a frame is one drawImage instead of
@@ -2193,17 +2347,7 @@
     let dotsLayer = null;
     function renderDotsLayer() {
       if (!p5Instance) return;
-      const p = p5Instance, w = p.width, h = p.height, pd = p.pixelDensity();
-      if (!dotsLayer) {
-        dotsLayer = p.createGraphics(w, h);
-        dotsLayer.pixelDensity(pd);
-        dotsLayer.elt.style.display = 'none'; // offscreen only (never shown)
-      } else if (dotsLayer.width !== w || dotsLayer.height !== h || dotsLayer.pixelDensity() !== pd) {
-        dotsLayer.pixelDensity(pd);
-        dotsLayer.resizeCanvas(w, h);
-      }
-      const g = dotsLayer;
-      g.clear();
+      const g = dotsLayer = clearedLayer(dotsLayer);
       if (!currentDots.length) return;
       g.noStroke();
       g.fill(state.textColor);
@@ -2260,32 +2404,74 @@
       ctx.restore();
     }
 
-    // Diamond mode: the solid text.
+    // ---- Diamond-mode text layer ----
+    // The text with every grid cell's content shifted, pre-rendered offscreen
+    // like the dots layer. Checked once per frame and repainted only when one
+    // of its inputs changed, so several slider events within one frame cost
+    // one repaint.
+    let diamondLayer = null;
+    let diamondLayerPath = null; // the diamondTextPath it was painted from
+    let diamondLayerKey = '';    // ...and every other input
     function drawDiamondText(p) {
       if (!diamondTextPath) return;
-      const ctx = p.drawingContext;
+      const key = [
+        state.diamondDistance, state.diamondAngle, state.diamondShiftX, state.diamondShiftY,
+        state.textColor, p.width, p.height, p.pixelDensity(),
+      ].join('|');
+      if (diamondLayerPath !== diamondTextPath || diamondLayerKey !== key) {
+        diamondLayer = clearedLayer(diamondLayer);
+        paintDiamondText(diamondLayer.drawingContext, p.width, p.height);
+        diamondLayerPath = diamondTextPath;
+        diamondLayerKey = key;
+      }
+      p.drawingContext.drawImage(diamondLayer.elt, 0, 0, p.width, p.height);
+    }
+
+    // One pass per zone: clip to that zone in all cells at once, then fill the
+    // whole text once, moved by the zone's offset.
+    function paintDiamondText(ctx, w, h) {
+      const grid = diamondGrid(w, h, state.diamondDistance, state.diamondAngle);
+      const { ex, ey, origin } = grid;
+      const zones = diamondZones(state.diamondShiftX / 100, state.diamondShiftY / 100, grid);
       ctx.save();
       ctx.fillStyle = state.textColor;
-      ctx.fill(diamondTextPath, 'nonzero');
+      if (zones.length === 1) { // unshifted: the plain text
+        ctx.fill(diamondTextPath, 'nonzero');
+        ctx.restore();
+        return;
+      }
+      const cells = diamondCellsInBox(grid, diamondTextBox);
+      // The overlap in cell coordinates: opposite sides are `distance` apart.
+      const e = DIAMOND_SEAM_OVERLAP / state.diamondDistance;
+      for (const { u0, u1, v0, v1, dx, dy } of zones) {
+        // Same corner order (winding) for every cell, so under the nonzero
+        // rule overlapping parallelograms stay filled.
+        const corners = [[u0 - e, v0 - e], [u1 + e, v0 - e], [u1 + e, v1 + e], [u0 - e, v1 + e]]
+          .map(([u, v]) => [origin.x + u * ex.x + v * ey.x, origin.y + u * ex.y + v * ey.y]);
+        const clip = new Path2D();
+        for (const [i, j] of cells) {
+          const cx = i * ex.x + j * ey.x, cy = i * ex.y + j * ey.y;
+          clip.moveTo(corners[0][0] + cx, corners[0][1] + cy);
+          for (let k = 1; k < 4; k++) clip.lineTo(corners[k][0] + cx, corners[k][1] + cy);
+          clip.closePath();
+        }
+        ctx.save();
+        ctx.clip(clip, 'nonzero');
+        ctx.translate(dx, dy);
+        ctx.fill(diamondTextPath, 'nonzero');
+        ctx.restore();
+      }
       ctx.restore();
     }
 
-    // Diamond mode: the grid over the whole canvas, 1px. A visual guide only.
-    // Computed from the live canvas size and sliders on every frame, so it
-    // needs no rebuild.
+    // Diamond mode: the grid over the whole canvas, in the brush ring's style.
+    // A visual guide only. Computed from the live canvas size and sliders on
+    // every frame, so it needs no rebuild.
     function drawDiamondGrid(p) {
       const w = p.width, h = p.height;
-      const { ex, ey, origin } = diamondGrid(w, h, state.diamondDistance, state.diamondAngle);
-      // Canvas corners in grid coordinates (point = origin + i * ex + j * ey):
-      // their extent is the range of lines that can touch the canvas.
-      const det = ex.x * ey.y - ex.y * ey.x;
-      const corners = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => {
-        const dx = x - origin.x, dy = y - origin.y;
-        return { i: (dx * ey.y - dy * ey.x) / det, j: (ex.x * dy - ex.y * dx) / det };
-      });
-      const is = corners.map((c) => c.i), js = corners.map((c) => c.j);
-      const iMin = Math.min(...is), iMax = Math.max(...is);
-      const jMin = Math.min(...js), jMax = Math.max(...js);
+      const grid = diamondGrid(w, h, state.diamondDistance, state.diamondAngle);
+      const { ex, ey, origin } = grid;
+      const { iMin, iMax, jMin, jMax } = diamondRange(grid, { left: 0, top: 0, right: w, bottom: h });
 
       const ctx = p.drawingContext;
       const node = (i, j) => [origin.x + i * ex.x + j * ey.x, origin.y + i * ex.y + j * ey.y];
@@ -2293,7 +2479,8 @@
       ctx.beginPath();
       for (let i = Math.ceil(iMin); i <= iMax; i++) { ctx.moveTo(...node(i, jMin)); ctx.lineTo(...node(i, jMax)); }
       for (let j = Math.ceil(jMin); j <= jMax; j++) { ctx.moveTo(...node(iMin, j)); ctx.lineTo(...node(iMax, j)); }
-      ctx.strokeStyle = DIAMOND_GRID_COLOR;
+      ctx.globalAlpha = GUIDE_ALPHA;
+      ctx.strokeStyle = state.textColor;
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
@@ -2446,7 +2633,7 @@
           }
         } else if (state.mode === 'diamond') {
           drawDiamondText(p);
-          drawDiamondGrid(p); // guide, on top of the text
+          if (state.diamondShowGrid) drawDiamondGrid(p); // guide, on top of the text
         } else {
           p.fill(state.textColor);
           p.noStroke();
@@ -2469,7 +2656,7 @@
       function drawBrushRing(p) {
         const ctx = p.drawingContext;
         ctx.save();
-        ctx.globalAlpha = 0.35;
+        ctx.globalAlpha = GUIDE_ALPHA;
         ctx.strokeStyle = state.textColor;
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -2607,6 +2794,11 @@
     const diamondAngleInput = document.getElementById('diamondAngle');
     const diamondDistanceVal = document.getElementById('diamondDistance-val');
     const diamondAngleVal = document.getElementById('diamondAngle-val');
+    const diamondShiftXInput = document.getElementById('diamondShiftX');
+    const diamondShiftYInput = document.getElementById('diamondShiftY');
+    const diamondShiftXVal = document.getElementById('diamondShiftX-val');
+    const diamondShiftYVal = document.getElementById('diamondShiftY-val');
+    const diamondShowGridInput = document.getElementById('diamondShowGrid');
     const modeButtons = document.querySelectorAll('#mode-selector .seg-item');
 
     // Shape params start at the sliders' HTML defaults (single source).
@@ -2617,6 +2809,9 @@
     state.circleGap = Number(circleGapInput.defaultValue);
     state.diamondDistance = Number(diamondDistanceInput.defaultValue);
     state.diamondAngle = Number(diamondAngleInput.defaultValue);
+    state.diamondShiftX = Number(diamondShiftXInput.defaultValue);
+    state.diamondShiftY = Number(diamondShiftYInput.defaultValue);
+    state.diamondShowGrid = diamondShowGridInput.defaultChecked;
 
     // Seed the size / line-height controls and the caret's CSS metrics from
     // TEXT_DEFAULTS, so those numbers live in exactly one place instead of
@@ -2657,6 +2852,7 @@
         fontSizeInput, lineHeightInput, thicknessInput, gapInput, angleInput,
         circleDiameterInput, circleGapInput,
         diamondDistanceInput, diamondAngleInput,
+        diamondShiftXInput, diamondShiftYInput, diamondShowGridInput,
         resetSettingsBtn, expandBtn,
         ...axesContainer.querySelectorAll('.axis-input'),
         ...document.querySelectorAll('#align-selector .seg-item'),
@@ -2783,6 +2979,8 @@
     wireNumberInput(circleGapVal, circleGapInput);
     wireNumberInput(diamondDistanceVal, diamondDistanceInput);
     wireNumberInput(diamondAngleVal, diamondAngleInput);
+    wireNumberInput(diamondShiftXVal, diamondShiftXInput);
+    wireNumberInput(diamondShiftYVal, diamondShiftYInput);
     Object.keys(PHYSICS_DEFAULTS).forEach((key) => {
       wireNumberInput(document.getElementById(`${key}-val`), document.getElementById(key));
     });
@@ -3992,14 +4190,19 @@
       );
     }
 
-    // Diamond-mode shape params + their sliders/number fields -> the sliders'
-    // HTML defaults (no rebuild).
+    // Diamond-mode shape params + their sliders/number fields and the grid
+    // switch -> their HTML defaults (no rebuild).
     function resetDiamondShape() {
       diamondDistanceInput.value = diamondDistanceVal.value = diamondDistanceInput.defaultValue;
       diamondAngleInput.value = diamondAngleVal.value = diamondAngleInput.defaultValue;
       state.diamondDistance = Number(diamondDistanceInput.defaultValue);
       state.diamondAngle = Number(diamondAngleInput.defaultValue);
-      [diamondDistanceInput, diamondAngleInput].forEach(paintRangeFill);
+      diamondShiftXInput.value = diamondShiftXVal.value = diamondShiftXInput.defaultValue;
+      diamondShiftYInput.value = diamondShiftYVal.value = diamondShiftYInput.defaultValue;
+      state.diamondShiftX = Number(diamondShiftXInput.defaultValue);
+      state.diamondShiftY = Number(diamondShiftYInput.defaultValue);
+      state.diamondShowGrid = diamondShowGridInput.checked = diamondShowGridInput.defaultChecked;
+      [diamondDistanceInput, diamondAngleInput, diamondShiftXInput, diamondShiftYInput].forEach(paintRangeFill);
     }
 
     // Reflect state.mode in the switcher and show only that mode's controls.
@@ -4143,8 +4346,9 @@
       rebuildPattern();
     });
 
-    // Diamond sliders only move the grid, which p.draw computes every frame
-    // (drawDiamondGrid); the text path doesn't depend on them: no rebuild.
+    // Diamond controls don't change the text path, so no rebuild: p.draw
+    // repaints the text layer when its inputs change (drawDiamondText) and
+    // computes the grid every frame (drawDiamondGrid).
     diamondDistanceInput.addEventListener('input', () => {
       state.diamondDistance = Number(diamondDistanceInput.value);
       diamondDistanceVal.value = state.diamondDistance;
@@ -4153,6 +4357,20 @@
     diamondAngleInput.addEventListener('input', () => {
       state.diamondAngle = Number(diamondAngleInput.value);
       diamondAngleVal.value = state.diamondAngle;
+    });
+
+    diamondShiftXInput.addEventListener('input', () => {
+      state.diamondShiftX = Number(diamondShiftXInput.value);
+      diamondShiftXVal.value = state.diamondShiftX;
+    });
+
+    diamondShiftYInput.addEventListener('input', () => {
+      state.diamondShiftY = Number(diamondShiftYInput.value);
+      diamondShiftYVal.value = state.diamondShiftY;
+    });
+
+    diamondShowGridInput.addEventListener('change', () => {
+      state.diamondShowGrid = diamondShowGridInput.checked;
     });
 
     // ---- Fill-mode selector (Tier 1; also live in Step 2) ----
@@ -4336,7 +4554,7 @@
     // Circle mode never rebuilds for a colour: the dots carry no colour and
     // p.draw reads bgColor each frame; a text colour only repaints the
     // pre-rendered dots layer. Diamond mode needs neither: its path carries no
-    // colour and p.draw reads both colours each frame.
+    // colour, and p.draw repaints the text layer when the text colour changes.
     function applyBg() {
       const v = normalizeHex(bgHex.value);
       if (!v) return;
