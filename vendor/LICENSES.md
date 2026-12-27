@@ -1,6 +1,6 @@
-# Third-party licenses — vendor/fontkit.mjs, vendor/freetype/
+# Third-party licenses — vendor/fontkit.mjs, vendor/freetype/, vendor/paper/, vendor/poly-decomp/
 
-Two vendored components: **fontkit** (directly below) and **FreeType** (section “vendor/freetype/” at the end).
+Four vendored components: **fontkit** (directly below), **FreeType** (section “vendor/freetype/”), **Paper.js** and **poly-decomp** (the last two sections).
 
 `fontkit.mjs` is a single-file esbuild bundle of fontkit 2.0.4 and the npm packages below (the exact set esbuild pulled in, from its metafile). Licenses were read from each package's own files on 2026-11-01. All are permissive.
 
@@ -777,4 +777,67 @@ THE SOFTWARE.
   Comments) 1950 to 1952 in the files http://tools.ietf.org/html/rfc1950
   (zlib format), rfc1951 (deflate format) and rfc1952 (gzip format).
 */
+```
+
+# vendor/paper/ — Paper.js 0.17.1 (core build)
+
+`vendor/paper/paper-core.min.js` is the unmodified `dist/paper-core.min.js` of the npm package `paper@0.17.1` (pinned). Copied on 2026-12-27. Used for Diamond mode's path cutting; loaded lazily.
+
+## paper@0.17.1 (MIT)
+
+```
+Copyright (c) 2011 - 2020, Jürg Lehni & Jonathan Puckey
+http://juerglehni.com/ & https://puckey.studio/
+All rights reserved.
+
+The MIT License (MIT)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+The file's own header also credits Straps.js (Copyright (c) 2006 - 2020 Jürg Lehni, MIT) and Acorn.js (Marijn Haverbeke, MIT).
+
+# vendor/poly-decomp/ — poly-decomp 0.3.0
+
+`vendor/poly-decomp/decomp.min.js` is the unmodified `build/decomp.min.js` of the npm package `poly-decomp@0.3.0` (pinned). Copied on 2026-12-27. Used for the collision shapes of Diamond mode's pieces; loaded lazily.
+
+## poly-decomp@0.3.0 (MIT)
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2013 Stefan Hedman
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```

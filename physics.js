@@ -1,20 +1,20 @@
 // =============================================================
 // physics.js
 // Self-contained Matter.js physics module.
-// Reusable: pass plain {x, y, w, h} rectangles or {x, y, r} circles
-// + a config object, drive it each frame, push bodies with the cursor,
+// Reusable: pass plain {x, y, w, h} rectangles, {x, y, r} circles or
+// polygon pieces + a config object, drive it each frame, push bodies with the cursor,
 // read back positions/angles. All tuning flows through one config object.
 // =============================================================
 
 // Matter.js is loaded globally via CDN (window.Matter).
-const { Engine, Bodies, Body, Composite } = Matter;
+const { Engine, Bodies, Body, Composite, Detector, Vertices } = Matter;
 
 // --- Module state -------------------------------------------------
 let engine = null;
 let world = null;
 let bodies = []; // array of Matter bodies
 let config = null; // reference to the caller's physics config object
-let shapeKind = 'rect'; // 'rect' | 'circle' — every body in a run has the same shape
+let shapeKind = 'rect'; // 'rect' | 'circle' | 'poly' — every body in a run has the same shape
 
 // Tunables
 const FORCE_K = 0.0009;  // base cursor force (per unit speed, per mass)
@@ -34,13 +34,16 @@ const CIRCLE_FORCE_K = 0.00225;
 // mouseForceScale, brushSize) are picked up live; for the per-body properties use
 // setBodyProperty() to push changes onto already-created bodies.
 //   shape 'rect'   (default): items are {x, y, w, h, angle?} rectangles;
-//   shape 'circle':           items are {x, y, r} circles, rotation locked.
+//   shape 'circle':           items are {x, y, r} circles, rotation locked;
+//   shape 'poly':             items are {x, y, parts, visual}: x, y and parts
+//                             from polyCollision(), visual handed back as is
+//                             by getBodies() (drawn relative to x/y).
 // x/y are the CENTER of each item, in canvas pixel coordinates.
 export function initPhysics(items, cfg, shape = 'rect') {
   destroyPhysics();
 
   config = cfg;
-  shapeKind = shape === 'circle' ? 'circle' : 'rect';
+  shapeKind = shape === 'circle' || shape === 'poly' ? shape : 'rect';
 
   engine = Engine.create();
   world = engine.world;
@@ -49,7 +52,8 @@ export function initPhysics(items, cfg, shape = 'rect') {
   engine.gravity.x = 0;
   engine.gravity.y = 0;
 
-  bodies = shapeKind === 'circle' ? items.map(makeCircle) : items.map((r) => {
+  if (shapeKind === 'poly') bodies = items.map(makePoly);
+  else bodies = shapeKind === 'circle' ? items.map(makeCircle) : items.map((r) => {
     const body = Bodies.rectangle(r.x, r.y, r.w, r.h, {
       frictionAir: config.frictionAir,
       restitution: config.restitution,
@@ -68,6 +72,7 @@ export function initPhysics(items, cfg, shape = 'rect') {
     return body;
   });
 
+  if (shapeKind === 'poly') separateOverlaps(bodies);
   Composite.add(world, bodies);
 }
 
@@ -83,6 +88,85 @@ function makeCircle(d) {
   body.dimR = d.r;
   Body.setInertia(body, Infinity);
   return body;
+}
+
+// Collision shape for a 'poly' item from its outlines (simple polygons,
+// [{x, y}] in canvas px; usually one, several if the shape is split by a
+// hair-thin neck, all moving as one body): convex parts (poly-decomp, loaded by the caller as
+// window.decomp) and their common centre of mass, where Matter will place the
+// body. Falls back to the convex hull when the decomposition fails.
+// Returns { x, y, parts, hull } (hull: the fallback was used), or null for
+// degenerate outlines.
+export function polyCollision(outlines) {
+  const decomposed = outlines.map((outline) => decompose(outline, Vertices.area(outline)));
+  const hull = decomposed.some((parts) => !parts);
+  const parts = hull
+    ? [Vertices.hull(outlines.flat().map((p) => ({ x: p.x, y: p.y })))]
+    : decomposed.flat();
+  let x = 0, y = 0, total = 0;
+  for (const part of parts) {
+    const a = Vertices.area(part);
+    const c = Vertices.centre(part);
+    x += c.x * a; y += c.y * a; total += a;
+  }
+  if (!(total > 0)) return null;
+  return { x: x / total, y: y / total, parts, hull };
+}
+
+// Convex parts of a simple polygon, or null if they don't add up to it.
+function decompose(outline, area) {
+  try {
+    const poly = outline.map((p) => [p.x, p.y]);
+    window.decomp.makeCCW(poly);
+    if (!window.decomp.isSimple(poly)) return null;
+    const parts = window.decomp.quickDecomp(poly)
+      .map((part) => Vertices.clockwiseSort(part.map(([x, y]) => ({ x, y }))))
+      .filter((part) => part.length > 2 && Vertices.area(part) > 1e-3);
+    const sum = parts.reduce((s, part) => s + Vertices.area(part), 0);
+    return Math.abs(sum - area) <= 0.01 * area + 0.05 ? parts : null;
+  } catch {
+    return null;
+  }
+}
+
+// One rigid body per piece, rotating like the rectangles do.
+function makePoly(item) {
+  const options = {
+    frictionAir: config.frictionAir,
+    restitution: config.restitution,
+    friction: config.friction,
+  };
+  const parts = item.parts.map((vertices) => Body.create({
+    ...options, position: Vertices.centre(vertices), vertices,
+  }));
+  const body = parts.length === 1 ? parts[0] : Body.create({ ...options, parts });
+  body.visual = item.visual;
+  body._baseInertia = body.inertia; // see the rectangles in initPhysics
+  Body.setInertia(body, body._baseInertia * config.spin);
+  return body;
+}
+
+// Pieces whose collision shapes overlap from the start (an island inside
+// another piece's counter, because holes are ignored; or a convex-hull
+// fallback) would push each other apart by themselves. Such bodies share a
+// negative collision group: they never collide with each other, only with
+// everything else.
+function separateOverlaps(list) {
+  const detector = Detector.create();
+  Detector.setBodies(detector, list.slice());
+  const root = new Map();
+  const find = (b) => { while (root.has(b)) b = root.get(b); return b; };
+  const overlapping = new Set();
+  for (const { parentA, parentB } of Detector.collisions(detector)) {
+    overlapping.add(parentA).add(parentB);
+    const a = find(parentA), b = find(parentB);
+    if (a !== b) root.set(a, b);
+  }
+  for (const body of overlapping) {
+    const top = find(body);
+    top._overlapGroup ??= Body.nextGroup(true);
+    body.collisionFilter.group = top._overlapGroup;
+  }
 }
 
 // Advance the simulation one frame (~16ms fixed step).
@@ -137,7 +221,7 @@ export function applyMouseForce(mx, my, vx, vy) {
     const falloff = 1 - dist / radius; // stronger when closer
     const scale = k * body.mass * falloff * userScale;
 
-    // Rectangles: apply the force AT the cursor position rather than the
+    // Rectangles and pieces: apply the force AT the cursor position rather than the
     // body center: when the cursor is off-center, Matter.js derives the
     // torque automatically — hits near the center translate, grazing hits
     // near an edge rotate the body about its center.
@@ -153,9 +237,15 @@ export function applyMouseForce(mx, my, vx, vy) {
 // Return current state for rendering / export. x/y is the center.
 // -> rects:   [{ shape: 'rect', x, y, w, h, angle }] (angle in radians)
 // -> circles: [{ shape: 'circle', x, y, r }]
+// -> pieces:  [{ shape: 'poly', x, y, angle, visual }]
 export function getBodies() {
   if (shapeKind === 'circle') {
     return bodies.map((b) => ({ shape: 'circle', x: b.position.x, y: b.position.y, r: b.dimR }));
+  }
+  if (shapeKind === 'poly') {
+    return bodies.map((b) => ({
+      shape: 'poly', x: b.position.x, y: b.position.y, angle: b.angle, visual: b.visual,
+    }));
   }
   return bodies.map((b) => ({
     shape: 'rect',
