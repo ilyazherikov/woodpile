@@ -1432,10 +1432,11 @@
             <div class="font-error-detail" id="circle-error-detail"></div>
           </div>
 
-          <!-- Shown in Diamond mode when the cutting libraries fail to load. -->
+          <!-- Shown in Diamond mode when the cutting libraries fail to load or
+               the text can't be cut (updateDiamondError). -->
           <div class="control mode-error" id="diamond-error" data-mode="diamond" role="alert" style="display: none" hidden>
             <div class="font-error-title">Can’t start physics</div>
-            <div class="font-error-detail">The cutting tools didn’t load. Reload the page to try again. Line and Circle modes still work.</div>
+            <div class="font-error-detail" id="diamond-error-detail"></div>
           </div>
 
           <div class="button-group">
@@ -1640,6 +1641,7 @@
     // Opacity of the thin guides drawn over the pattern in the text colour:
     // the physics brush ring and the Diamond grid.
     const GUIDE_ALPHA = 0.35;
+    const DIAMOND_GRID_LINE_WIDTH = 0.5; // px
     // Diamond mode: how far (px) every clip parallelogram is expanded outward,
     // so antialiasing leaves no hairline gaps between neighbouring pieces.
     const DIAMOND_SEAM_OVERLAP = 0.4;
@@ -1696,6 +1698,7 @@
     let diamondTextBox = null;  // diamond mode: { left, top, right, bottom } around that path
     let diamondGlyphs = [];     // diamond mode: [{ id, path, x, y }] the glyphs in that path
     let diamondCutter = 'idle'; // cutting libraries: 'idle' | 'loading' | 'ready' | 'failed'
+    let diamondCutFailed = false; // the last cut failed (until something changes)
     let diamondCutting = false; // "Go to physics" is cutting the text into pieces
     let circleBuiltKey = null;  // circle mode: cache key of the last build
     let circleBuiltInst = null; //   ...and the fontInstance it was built with
@@ -1715,7 +1718,7 @@
         byMode: {
           line:   { min: 0.1, max: 2.0, value: 0.2 },
           circle: { min: 0.5, max: 2.0, value: 1.0 },
-          diamond: { min: 0.1, max: 2.0, value: 0.2 },
+          diamond: { min: 0.1, max: 2.0, value: 1.0 },
         },
       },
       // Cursor push radius, px (read live by applyMouseForce).
@@ -2154,6 +2157,7 @@
       // so the cache key below sees whether the face is ready.
       if (state.mode === 'circle') ensureFreeType();
       updateCircleError();
+      clearDiamondCutError();
       // Circle mode is cached: skip the whole rebuild (glyph bitmaps -> dots)
       // when none of its inputs changed since the last one.
       const key = state.mode === 'circle' && fontInstance ? circleCacheKey() : null;
@@ -2486,7 +2490,8 @@
       ctx.restore();
     }
 
-    // Diamond mode: the grid over the whole canvas, in the brush ring's style.
+    // Diamond mode: the grid over the whole canvas, in the brush ring's colour and
+    // opacity but thinner.
     // A visual guide only. Computed from the live canvas size and sliders on
     // every frame, so it needs no rebuild.
     function drawDiamondGrid(p) {
@@ -2503,7 +2508,7 @@
       for (let j = Math.ceil(jMin); j <= jMax; j++) { ctx.moveTo(...node(iMin, j)); ctx.lineTo(...node(iMax, j)); }
       ctx.globalAlpha = GUIDE_ALPHA;
       ctx.strokeStyle = state.textColor;
-      ctx.lineWidth = 1;
+      ctx.lineWidth = DIAMOND_GRID_LINE_WIDTH;
       ctx.stroke();
       ctx.restore();
     }
@@ -2811,6 +2816,8 @@
     const fontInput = document.getElementById('font-input');
     const fontError = document.getElementById('font-error');
     const circleError = document.getElementById('circle-error');
+    const diamondError = document.getElementById('diamond-error');
+    const diamondErrorDetail = document.getElementById('diamond-error-detail');
     const circleErrorDetail = document.getElementById('circle-error-detail');
     const axesContainer = document.getElementById('axes-container');
     const textInput = document.getElementById('text-input');
@@ -2918,6 +2925,24 @@
           diamondCutter !== 'ready' || diamondCutting;
       }
     }
+    // Diamond-mode error notice: the libraries didn't load (stays until a
+    // reload), or the last cut failed.
+    function updateDiamondError() {
+      const loadFailed = diamondCutter === 'failed';
+      diamondError.hidden = !loadFailed && !diamondCutFailed;
+      if (!diamondError.hidden) {
+        diamondErrorDetail.textContent = loadFailed
+          ? 'The cutting tools didn’t load. Reload the page to try again. Line and Circle modes still work.'
+          : 'This text couldn’t be cut into pieces. Try another font or different grid settings.';
+      }
+    }
+    // Called by every rebuild (text, font, mode, new attempt) and by the
+    // Diamond controls, which don't rebuild.
+    function clearDiamondCutError() {
+      if (!diamondCutFailed) return;
+      diamondCutFailed = false;
+      updateDiamondError();
+    }
     // Load the cutting libraries the first time Diamond mode is used.
     function ensureDiamondCutter() {
       if (diamondCutter !== 'idle') return;
@@ -2927,7 +2952,7 @@
       }, (err) => {
         console.error('[Diamond] loading the cutting libraries failed', err);
         diamondCutter = 'failed';
-        document.getElementById('diamond-error').hidden = false;
+        updateDiamondError();
       }).then(syncExpandBtn);
     }
     function setTier2Enabled(en) {
@@ -4409,25 +4434,30 @@
     diamondDistanceInput.addEventListener('input', () => {
       state.diamondDistance = Number(diamondDistanceInput.value);
       diamondDistanceVal.value = state.diamondDistance;
+      clearDiamondCutError();
     });
 
     diamondAngleInput.addEventListener('input', () => {
       state.diamondAngle = Number(diamondAngleInput.value);
       diamondAngleVal.value = state.diamondAngle;
+      clearDiamondCutError();
     });
 
     diamondShiftXInput.addEventListener('input', () => {
       state.diamondShiftX = Number(diamondShiftXInput.value);
       diamondShiftXVal.value = state.diamondShiftX;
+      clearDiamondCutError();
     });
 
     diamondShiftYInput.addEventListener('input', () => {
       state.diamondShiftY = Number(diamondShiftYInput.value);
       diamondShiftYVal.value = state.diamondShiftY;
+      clearDiamondCutError();
     });
 
     diamondShowGridInput.addEventListener('change', () => {
       state.diamondShowGrid = diamondShowGridInput.checked;
+      clearDiamondCutError();
     });
 
     // ---- Fill-mode selector (Tier 1; also live in Step 2) ----
@@ -4493,7 +4523,8 @@
         diamondTextPath === path && diamondGeometryKey() === key;
       diamondCutting = true;
       syncExpandBtn();
-      let pieces = null;
+      let pieces = null; // stays null if abandoned
+      let failed = false;
       try {
         const grid = diamondGrid(p5Instance.width, p5Instance.height, state.diamondDistance, state.diamondAngle);
         pieces = await diamondPieces({
@@ -4507,11 +4538,17 @@
         });
       } catch (err) {
         console.error('[Diamond] cutting failed', err);
+        failed = true;
       } finally {
         diamondCutting = false;
         syncExpandBtn();
       }
-      if (pieces?.length) expandInto(pieces, 'poly');
+      if (pieces?.length) { expandInto(pieces, 'poly'); return; }
+      // No error if the cut was abandoned because something changed.
+      if ((failed || pieces) && isCurrent()) {
+        diamondCutFailed = true;
+        updateDiamondError();
+      }
     }
 
     // Hand the items to the physics engine and switch to Step 2.
