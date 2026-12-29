@@ -79,8 +79,7 @@ function getLineMirror() {
 // `state.axes` at call time (not from the textarea), because the fit
 // checks probe sizes / axis values the textarea doesn't have yet.
 function layoutLinesAtSize(text, size) {
-  const margin = getCanvasPadding();
-  const availW = shared.p5.width - 2 * margin;
+  const availW = getTextFrame().w;
 
   const mirror = getLineMirror();
   const cs = getComputedStyle(textInput);
@@ -154,33 +153,116 @@ function layoutLines(text) {
 
 // Does `textInput.value` fit vertically at the given size AND line
 // height? Wrapping depends on size only; line height scales the block
-// height. Same maxH (canvas height - 2*margin) as the typing overflow
+// height. Same maxH (the text frame's) as the typing overflow
 // rule, so both sliders stay consistent with typing behavior.
 export function textFits(size, lhPct) {
-  const margin = getCanvasPadding();
   const lines = layoutLinesAtSize(textInput.value, size);
   const blockH = lines.length * size * (lhPct / 100);
-  return blockH <= (shared.p5.height - 2 * margin);
-}
-
-// Does the whole text fit the canvas at `size`, in height AND width?
-// Lines wrap to the canvas width, so only a line holding a single
-// character (nothing left to break) can still be too wide.
-export function textFitsCanvas(size) {
-  if (!textFits(size, state.lineHeightPct)) return false;
-  const availW = shared.p5.width - 2 * getCanvasPadding();
-  return layoutLinesAtSize(textInput.value, size)
-    .every((line) => [...line].length > 1 || widthPx(line, size) <= availW);
+  return blockH <= getTextFrame().h;
 }
 
 // True if `text` fits vertically at the current font size + line
 // height. Wrapping depends on size only; line height scales the block
-// height. Same threshold (canvas height - 2*margin) as the slider clamps.
+// height. Same threshold (the text frame's height) as the slider clamps.
 export function fitsVertically(text) {
-  const margin = getCanvasPadding();
   const lines = layoutLinesAtSize(text, state.fontSize);
   const blockH = lines.length * state.fontSize * (state.lineHeightPct / 100);
-  return blockH <= (shared.p5.height - 2 * margin);
+  return blockH <= getTextFrame().h;
+}
+
+// ---- Text frame: how the text follows the window size ----
+//
+// The text frame is the area the text is laid out in, without padding.
+// Normally it is exactly the canvas area. Resizing the window scales the
+// font size with it, both ways, measured from `fontBase`: the size the
+// user last set and the frame it was set in. Always scaling from there
+// (never from the previous step) means no rounding builds up, and going
+// back to the old window size gives the old font size.
+//
+// At the slider's minimum the size stops. From there the frame stays
+// larger than the canvas, so the lines keep their breaks and the canvas
+// edges crop the text instead.
+let textFrame = null; // { w, h, canvasW, canvasH }: frame + the canvas area it's for
+let fontBase = null;  // { size, w, h }
+
+// Canvas area inside the padding (at least 1px, so it's safe to divide by).
+function canvasArea() {
+  const margin = getCanvasPadding();
+  return {
+    w: Math.max(1, shared.p5.width - 2 * margin),
+    h: Math.max(1, shared.p5.height - 2 * margin),
+  };
+}
+
+export function getTextFrame() {
+  if (!textFrame) {
+    const { w, h } = canvasArea();
+    textFrame = { w, h, canvasW: w, canvasH: h };
+    setFontBase();
+  }
+  return textFrame;
+}
+
+// Call when the user changes the font size: scaling now starts from here.
+export function setFontBase() {
+  const { w, h } = getTextFrame();
+  fontBase = { size: state.fontSize, w, h };
+}
+
+// The canvas changed before there was any text: start over from its new size.
+export function resetTextFrame() {
+  textFrame = fontBase = null;
+}
+
+// Where the frame starts relative to the canvas area: 0, or negative when
+// the frame is wider. Follows the alignment, so left-aligned text is
+// cropped on the right, right-aligned on the left, centred on both sides.
+function textFrameOffsetX() {
+  const extra = getTextFrame().w - textFrame.canvasW;
+  if (state.align === 'center') return -extra / 2;
+  return state.align === 'right' ? -extra : 0;
+}
+
+// Lay the transparent textarea over the frame, so the caret stays with
+// the drawn glyphs. Call after the frame or the alignment changes.
+export function syncTextareaFrame() {
+  const { w, h, canvasW, canvasH } = getTextFrame();
+  textInput.style.left = textFrameOffsetX() + 'px';
+  textInput.style.width = `calc(100% + ${w - canvasW}px)`;
+  textInput.style.height = `calc(100% + ${h - canvasH}px)`;
+}
+
+// Fit state.fontSize (within min..max) and the frame to the current canvas
+// size. Returns false if the canvas hasn't changed. Doesn't edit the text,
+// rebuild the pattern or update the font size controls.
+export function scaleTextToCanvas(min, max) {
+  const { canvasW, canvasH } = getTextFrame();
+  const area = canvasArea();
+  if (area.w === canvasW && area.h === canvasH) return false;
+
+  // The tighter side decides, so text that fitted keeps fitting.
+  const scale = Math.min(area.w / fontBase.w, area.h / fontBase.h);
+  const scaled = Math.floor(fontBase.size * scale + 1e-6);
+  state.fontSize = Math.min(max, Math.max(min, scaled));
+  const k = state.fontSize / fontBase.size;
+  textFrame = {
+    w: Math.max(area.w, fontBase.w * k),
+    h: Math.max(area.h, fontBase.h * k),
+    canvasW: area.w, canvasH: area.h,
+  };
+
+  // Text typed after fontBase was set may need more room than it had
+  // there: then take the largest size that fits.
+  if (!textFits(state.fontSize, state.lineHeightPct)) {
+    state.fontSize = largestFitting(
+      min, state.fontSize - 1, (size) => textFits(size, state.lineHeightPct), min
+    );
+    // Doesn't fit even at the minimum: extend the frame below the canvas,
+    // so typing never truncates text that is merely cropped.
+    textFrame.h = Math.max(textFrame.h, layoutLines(textInput.value).height);
+  }
+  syncTextareaFrame();
+  return true;
 }
 
 // Largest whole number in lo..hi for which fits(n) is true, or `none`.
@@ -234,15 +316,16 @@ export function placeLines() {
   // width so the block aligns left / center / right. widthPx() measures
   // the same glyphs that are drawn, so the end of a right-aligned line
   // lands exactly on the right margin.
-  const availW = shared.p5.width - 2 * margin;
+  const availW = getTextFrame().w;
+  const left = margin + textFrameOffsetX();
   const placed = [];
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i]) continue;
     const lineW = widthPx(lines[i], state.fontSize);
-    let originX = margin; // left (default)
-    if (state.align === 'center') originX = margin + (availW - lineW) / 2;
-    else if (state.align === 'right') originX = margin + (availW - lineW);
-    if (originX < margin) originX = margin; // never offset left of the margin
+    let originX = left; // left (default)
+    if (state.align === 'center') originX = left + (availW - lineW) / 2;
+    else if (state.align === 'right') originX = left + (availW - lineW);
+    if (originX < left) originX = left; // never offset left of the frame
     placed.push({ text: lines[i], originX, baselineY: firstBaseline + i * lineHeight });
   }
   return { scale, lines: placed };

@@ -15,14 +15,15 @@ import {
   restoreState,
 } from './physics.js';
 import {
-  state, shared, getCanvasPadding,
+  state, shared,
   DEBUG_GRID, GUIDE_ALPHA, TEXT_DEFAULTS, COLOR_DEFAULTS,
 } from './state.js';
 import {
   initFontPicker, fontPicker, setFontLabel, registerLocalFont, cancelPendingPick,
 } from './font-picker.js';
 import {
-  textFits, textFitsCanvas, fitsVertically, truncateToFit, largestFitting,
+  textFits, fitsVertically, truncateToFit, largestFitting,
+  setFontBase, resetTextFrame, syncTextareaFrame, scaleTextToCanvas,
 } from './text-layout.js';
 import { paintRangeFill, wireNumberInput, syncNumberDisabled } from './controls.js';
 import {
@@ -73,24 +74,6 @@ function physicsDefault(key) {
 const physicsConfig = Object.fromEntries(
   Object.keys(PHYSICS_DEFAULTS).map((key) => [key, physicsDefault(key)])
 );
-
-// The canvas may have become smaller: keep the text whole and, if it no
-// longer fits, lower the font size to the largest one that does. Never
-// grows the size and never edits the text. May go below the slider's
-// usual minimum (see syncFontSizeMin). Doesn't rebuild the pattern.
-function shrinkFontToFit() {
-  if (!shared.fontInstance || !textInput.value) return;
-  // No room inside the padding at all: no size fits, so change nothing.
-  const margin = getCanvasPadding();
-  if (Math.min(shared.p5.width, shared.p5.height) <= 2 * margin) return;
-  if (textFitsCanvas(state.fontSize)) return;
-
-  const best = largestFitting(1, state.fontSize - 1, textFitsCanvas, null);
-  if (best === null) return;
-  state.fontSize = best;
-  syncFontSizeMin();
-  syncFontSizeUI();
-}
 
 // =========================================================
 // Pattern construction
@@ -159,10 +142,12 @@ const sketch = (p) => {
 
   p.windowResized = () => {
     p.resizeCanvas(host.clientWidth, host.clientHeight);
-    // Available width/height changed: re-fit and rebuild. In Step 2 the
-    // text isn't on screen; returnToStep1() re-fits it instead.
-    if (shared.font && !state.expanded) {
-      shrinkFontToFit();
+    // No text yet: just start over from the new canvas size.
+    if (!shared.font) { resetTextFrame(); return; }
+    // Scale the text with the window and rebuild. In Step 2 the text
+    // isn't on screen; returnToStep1() scales it instead.
+    if (!state.expanded) {
+      fitTextToWindow();
       rebuildPattern();
     }
   };
@@ -310,7 +295,6 @@ const axesContainer = document.getElementById('axes-container');
 const textInput = document.getElementById('text-input');
 
 const fontSizeInput = document.getElementById('fontSize');
-const FONT_SIZE_MIN = Number(fontSizeInput.min); // see syncFontSizeMin()
 const lineHeightInput = document.getElementById('lineHeight');
 const fontSizeVal = document.getElementById('fontSize-val');
 const lineHeightVal = document.getElementById('lineHeight-val');
@@ -613,6 +597,7 @@ function resetTier1Params() {
   document.querySelectorAll('#align-selector .seg-item')
     .forEach((b) => b.classList.toggle('selected', b.dataset.align === 'left'));
   textInput.style.textAlign = 'left';
+  syncTextareaFrame();
 
   // Font size and line height are reset THROUGH their sliders' own
   // 'input' handlers, never by assigning state directly: only the
@@ -662,15 +647,12 @@ function syncFontSizeUI() {
   paintRangeFill(fontSizeInput);
 }
 
-// The slider's minimum is the one in the HTML, except while a small
-// window has forced a smaller size: then it drops to that size, so the
-// slider and number field can show it.
-function syncFontSizeMin() {
-  const min = Math.min(FONT_SIZE_MIN, state.fontSize);
-  fontSizeInput.min = fontSizeVal.min = String(min);
+// The window changed: scale the font size and the text frame with it.
+function fitTextToWindow() {
+  if (scaleTextToCanvas(Number(fontSizeInput.min), Number(fontSizeInput.max))) syncFontSizeUI();
 }
 
-fontSizeInput.addEventListener('input', (e) => {
+fontSizeInput.addEventListener('input', () => {
   // Growing must never delete text: clamp to the largest size that
   // still fits. Shrinking is always allowed.
   const requested = parseInt(fontSizeInput.value, 10);
@@ -686,17 +668,10 @@ fontSizeInput.addEventListener('input', (e) => {
   } else {
     state.fontSize = requested;
   }
-  // Not during a drag: moving the minimum would shift the thumb under
-  // the pointer. The 'change' listener below does it on release.
-  if (!e.isTrusted) syncFontSizeMin();
+  if (state.fontSize !== current) setFontBase();
   syncFontSizeUI(); // reflects any clamp snap-back
   rebuildPattern();
 });
-fontSizeInput.addEventListener('change', () => {
-  syncFontSizeMin();
-  paintRangeFill(fontSizeInput);
-});
-
 lineHeightInput.addEventListener('input', () => {
   // Growing must never delete text: clamp to the largest line height
   // that still fits. Shrinking is always allowed.
@@ -811,7 +786,7 @@ function returnToStep1() {
 
   textInput.hidden = false;
   textInput.style.textAlign = state.align; // re-sync caret with alignment
-  shrinkFontToFit(); // the window may have been made smaller in Step 2
+  fitTextToWindow(); // the window may have been resized in Step 2
   setTier1Enabled(true);
   setTier2Enabled(false);
   showStep(1);
@@ -846,6 +821,7 @@ document.querySelectorAll('#align-selector .seg-item').forEach((btn) => {
     document.querySelectorAll('#align-selector .seg-item')
       .forEach((b) => b.classList.toggle('selected', b === btn));
     textInput.style.textAlign = align; // keep the caret with the glyphs
+    syncTextareaFrame();
     rebuildPattern();
   });
 });

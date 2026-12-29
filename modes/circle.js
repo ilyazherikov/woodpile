@@ -4,7 +4,7 @@
 // hinted glyph bitmaps. See modes/index.js for what each member of `circle` does.
 // =============================================================
 import { state, shared, DEBUG_GRID } from '../state.js';
-import { placeLines } from '../text-layout.js';
+import { getTextFrame, placeLines } from '../text-layout.js';
 import {
   loadFreeType, syncFreeTypeFace, disposeFreeTypeFace, getHintedGlyph,
   freeTypeReady, freeTypeFailed, hasFreeTypeFace, freeTypeFaceFailed,
@@ -125,6 +125,7 @@ function circleCacheKey() {
   return JSON.stringify([
     textInput.value, state.fontSize, state.lineHeightPct, state.align,
     params.diameter, params.gap, shared.p5.width, shared.p5.height,
+    getTextFrame().w,
     circlePpem(), hasFreeTypeFace(),
   ]);
 }

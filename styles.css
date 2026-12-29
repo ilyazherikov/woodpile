@@ -217,6 +217,10 @@ html, body {
   flex: 1 1 auto;
   position: relative;
   overflow: hidden;
+  /* Unlike hidden, clip can't be scrolled by the browser to follow the
+     caret when the text is larger than the canvas (see textFrame). */
+  overflow: clip;
+  min-width: 0; /* needed with clip, or the canvas can't get narrower */
 }
 
 #panel-logo {
