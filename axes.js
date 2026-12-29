@@ -3,7 +3,7 @@
 // Variable-font axes: a slider per axis, and the font instance they produce.
 // =============================================================
 import { state, shared } from './state.js';
-import { textFits } from './text-layout.js';
+import { textFits, largestFitting } from './text-layout.js';
 import { numberPairs, paintRangeFill, wireNumberInput } from './controls.js';
 import { applyFreeTypeAxes } from './freetype.js';
 
@@ -41,8 +41,8 @@ function axisFits(tag, value) {
 // push text off the canvas. Returns `requested` if it fits; otherwise
 // the fitting value on the slider's step grid closest to `requested`,
 // binary-searched from the current value (known to fit) towards it.
-// `best` only moves on a fitting probe, so the result always fits even
-// for a non-monotonic axis. Moves that fit (e.g. narrower) pass as-is.
+// Only values that were probed and fit are returned, so the result fits
+// even for a non-monotonic axis. Moves that fit (e.g. narrower) pass as-is.
 function clampAxis(tag, requested) {
   const current = state.axes[tag];
   if (requested === current || axisFits(tag, requested)) return requested;
@@ -61,14 +61,8 @@ function clampAxis(tag, requested) {
   const count = (jEnd - jStart) * dir + 1;
   const valueAt = (i) => Number((ax.min + (jStart + dir * i) * step).toFixed(decimals));
 
-  let lo = 0, hi = count - 1, best = current;
-  while (lo <= hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    const v = valueAt(mid);
-    if (axisFits(tag, v)) { best = v; lo = mid + 1; }
-    else { hi = mid - 1; }
-  }
-  return best;
+  const best = largestFitting(0, count - 1, (i) => axisFits(tag, valueAt(i)), null);
+  return best === null ? current : valueAt(best);
 }
 
 export function buildAxisSliders(f) {

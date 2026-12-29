@@ -22,7 +22,7 @@ import {
   initFontPicker, fontPicker, setFontLabel, registerLocalFont, cancelPendingPick,
 } from './font-picker.js';
 import {
-  textFits, textFitsCanvas, fitsVertically, truncateToFit,
+  textFits, textFitsCanvas, fitsVertically, truncateToFit, largestFitting,
 } from './text-layout.js';
 import { paintRangeFill, wireNumberInput, syncNumberDisabled } from './controls.js';
 import {
@@ -85,12 +85,7 @@ function shrinkFontToFit() {
   if (Math.min(shared.p5.width, shared.p5.height) <= 2 * margin) return;
   if (textFitsCanvas(state.fontSize)) return;
 
-  let lo = 1, hi = state.fontSize - 1, best = null;
-  while (lo <= hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (textFitsCanvas(mid)) { best = mid; lo = mid + 1; }
-    else { hi = mid - 1; }
-  }
+  const best = largestFitting(1, state.fontSize - 1, textFitsCanvas, null);
   if (best === null) return;
   state.fontSize = best;
   syncFontSizeMin();
@@ -684,13 +679,9 @@ fontSizeInput.addEventListener('input', (e) => {
     if (textFits(requested, state.lineHeightPct)) {
       state.fontSize = requested;
     } else {
-      let lo = current, hi = requested, best = current;
-      while (lo <= hi) {
-        const mid = Math.floor((lo + hi) / 2);
-        if (textFits(mid, state.lineHeightPct)) { best = mid; lo = mid + 1; }
-        else { hi = mid - 1; }
-      }
-      state.fontSize = best;
+      state.fontSize = largestFitting(
+        current, requested, (size) => textFits(size, state.lineHeightPct), current
+      );
     }
   } else {
     state.fontSize = requested;
@@ -715,14 +706,10 @@ lineHeightInput.addEventListener('input', () => {
     if (textFits(state.fontSize, requested)) {
       state.lineHeightPct = requested;
     } else {
-      let lo = current, hi = requested, best = current;
-      while (lo <= hi) {
-        const mid = Math.floor((lo + hi) / 2);
-        if (textFits(state.fontSize, mid)) { best = mid; lo = mid + 1; }
-        else { hi = mid - 1; }
-      }
-      state.lineHeightPct = best;
-      lineHeightInput.value = best;
+      state.lineHeightPct = largestFitting(
+        current, requested, (pct) => textFits(state.fontSize, pct), current
+      );
+      lineHeightInput.value = state.lineHeightPct;
     }
   } else {
     state.lineHeightPct = requested;

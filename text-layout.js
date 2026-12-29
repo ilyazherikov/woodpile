@@ -183,6 +183,18 @@ export function fitsVertically(text) {
   return blockH <= (shared.p5.height - 2 * margin);
 }
 
+// Largest whole number in lo..hi for which fits(n) is true, or `none`.
+// Binary search: every probe is a full re-layout of the text.
+export function largestFitting(lo, hi, fits, none) {
+  let best = none;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fits(mid)) { best = mid; lo = mid + 1; }
+    else { hi = mid - 1; }
+  }
+  return best;
+}
+
 // Longest prefix of `text` that fits vertically, or '' if not even one
 // character does.
 //
