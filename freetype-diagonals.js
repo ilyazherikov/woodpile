@@ -91,13 +91,14 @@ export function createDiagonalTidier(ft, FT, face) {
     return trim({ rows, left, top });
   }
 
-  // How much of each pixel the hinted outline covers: "x,y" -> 0..1.
+  // How much of each pixel the hinted outline covers (0..1):
+  // { rows, left, top } like the bitmaps.
   function coverage(glyphId, shift) {
     const slot = load(glyphId, HINTED);
     translate(slot + SLOT_OUTLINE, shift, 0);
-    const pixels = [];
-    const { left, top } = render(slot, FT.RENDER_MODE_NORMAL, (v, x, y) => { if (v) pixels.push([x, y, v]); });
-    return new Map(pixels.map(([x, y, v]) => [`${left + x},${top - y}`, v]));
+    const rows = [];
+    const { left, top } = render(slot, FT.RENDER_MODE_NORMAL, (v, x, y) => { (rows[y] ??= [])[x] = v; });
+    return { rows, left, top };
   }
 
   // Does the glyph have diagonal strokes and straight vertical ones, and is
@@ -231,14 +232,20 @@ function trim({ rows, left, top }) {
 // Stroke thickness at every dot: the shorter of its horizontal and vertical run.
 function dotThickness(rows) {
   const out = [];
-  const run = (x, y, dx, dy) => {
-    let n = 0;
-    while (rows[y]?.[x]) { n++; x += dx; y += dy; }
-    return n;
-  };
-  rows.forEach((row, y) => row.forEach((dot, x) => {
-    if (dot) out.push(Math.min(run(x, y, 1, 0) + run(x, y, -1, 0), run(x, y, 0, 1) + run(x, y, 0, -1)) - 1);
-  }));
+  const above = []; // per column: [first row, end] of the vertical run found last
+  rows.forEach((row, y) => {
+    let end = 0, start = 0; // the horizontal run found last
+    for (let x = 0; x < row.length; x++) {
+      if (!row[x]) continue;
+      if (x >= end) { start = x; end = x + 1; while (row[end]) end++; }
+      let column = above[x];
+      if (!column || y >= column[1]) {
+        column = above[x] = [y, y + 1];
+        while (rows[column[1]]?.[x]) column[1]++;
+      }
+      out.push(Math.min(end - start, column[1] - column[0]));
+    }
+  });
   return out;
 }
 
@@ -293,14 +300,19 @@ function withHintedMarks(bitmap, hinted) {
 
 // Dots missing where the ink is nearly solid, plus dots where there's hardly any.
 function infidelity({ rows, left, top }, ink) {
+  const dx = left - ink.left, dy = ink.top - top; // bitmap -> ink pixel offsets
   let sum = 0;
-  for (const [key, covered] of ink) {
-    if (covered <= 0.7) continue;
-    const [x, y] = key.split(',').map(Number);
-    if (!rows[top - y]?.[x - left]) sum += (covered - 0.7) / 0.3;
-  }
-  rows.forEach((row, r) => row.forEach((dot, c) => {
-    if (dot) sum += Math.max(0, 0.3 - (ink.get(`${left + c},${top - r}`) ?? 0)) / 0.3;
-  }));
+  ink.rows.forEach((row, y) => {
+    const dots = rows[y - dy];
+    for (let x = 0; x < row.length; x++) {
+      if (row[x] > 0.7 && !dots?.[x - dx]) sum += (row[x] - 0.7) / 0.3;
+    }
+  });
+  rows.forEach((row, y) => {
+    const covered = ink.rows[y + dy];
+    for (let x = 0; x < row.length; x++) {
+      if (row[x]) sum += Math.max(0, 0.3 - (covered?.[x + dx] ?? 0)) / 0.3;
+    }
+  });
   return sum;
 }
