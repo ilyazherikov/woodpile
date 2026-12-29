@@ -112,7 +112,10 @@ export function createDiagonalTidier(ft, FT, face) {
     // noinspection JSBitwiseOperatorUsage
     const onCurve = (i) => m.HEAPU8[tags + i] & 1;
     const coord = (i, axis) => m.getValue(points + 8 * i + 4 * axis, 'i32');
-    let diagonal = false, vertical = false;
+    let diagonal = false;
+    // Vertical edge length at each x, em. Summed, because joining strokes
+    // split a stem's edge into short pieces (the middle one of ж).
+    const edges = new Map();
     for (let c = 0, first = 0; c < contours; c++) {
       // noinspection JSBitwiseOperatorUsage
       const last = m.getValue(ends + 2 * c, 'i16') & 0xffff;
@@ -123,11 +126,12 @@ export function createDiagonalTidier(ft, FT, face) {
         const length = Math.hypot(dx, dy) / unitsPerEm; // em
         const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
         if (angle > 8 && angle < 82 && length > 0.15) diagonal = true;
-        if (angle > 88 && length > 0.3) vertical = true;
+        if (angle > 88) edges.set(coord(i, 0), (edges.get(coord(i, 0)) || 0) + length);
       }
       first = last + 1;
     }
     if (!diagonal) return { diagonal };
+    const vertical = Math.max(0, ...edges.values()) > 0.3;
     face.setPixelSize(SHAPE_PPEM);
     const { rows } = monoBitmap(glyphId, FT.LOAD_NO_HINTING);
     // The axis may lie a pixel off the bitmap's middle.
@@ -159,6 +163,7 @@ export function createDiagonalTidier(ft, FT, face) {
     face.setPixelSize(ppem);
     const hinted = monoBitmap(glyphId, HINTED);
     if (!hinted.rows.length) return null;
+    const hintedStems = countStems(hinted.rows, target);
     // Thickness range: from slightly under the target to the target. Thinner
     // than that, strokes start losing their ends.
     const natural = stemEm * ppem * DIAGONAL_SLANT;
@@ -181,6 +186,8 @@ export function createDiagonalTidier(ft, FT, face) {
         // each of its halves mirrored is a variant too.
         const variants = symmetric ? [bitmap, ...mirroredHalves(bitmap)] : [bitmap];
         for (const variant of variants) {
+          // The hinter got the straight stems right: never trade them.
+          if (countStems(variant.rows, target) !== hintedStems) continue;
           const cost = COST.thickness * dotThickness(variant.rows).reduce((sum, t) => sum + Math.abs(t - target), 0)
             + (symmetric ? COST.asymmetry * asymmetry(variant.rows) : 0)
             + COST.fidelity * infidelity(variant, ink)
@@ -247,6 +254,24 @@ function dotThickness(rows) {
     }
   });
   return out;
+}
+
+// Straight vertical stems exactly `width` dots thick, running (almost) the
+// full height of the glyph.
+function countStems(rows, width) {
+  const full = 0.9 * rows.length;
+  let stems = 0, thickness = 0;
+  for (let x = 0; x <= rows[0].length; x++) {
+    let longest = 0, run = 0;
+    for (const row of rows) {
+      run = row[x] ? run + 1 : 0;
+      if (run > longest) longest = run;
+    }
+    if (longest >= full) { thickness++; continue; }
+    if (thickness === width) stems++;
+    thickness = 0;
+  }
+  return stems;
 }
 
 // Dots without a twin when mirrored about the middle (moved by shift / 2).
