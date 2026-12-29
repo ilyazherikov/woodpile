@@ -9,6 +9,10 @@ import {
   restoreState,
 } from './physics.js';
 import { loadCutter, diamondPieces } from './diamond.js';
+import {
+  state, shared, getCanvasPadding,
+  DEBUG_GRID, GUIDE_ALPHA, TEXT_DEFAULTS, COLOR_DEFAULTS,
+} from './state.js';
 
 // fontkit (ESM, browser-ready): parses fonts, shapes text, and —
 // crucially — produces variation-applied glyph outlines. Vendored as a
@@ -18,61 +22,13 @@ const fontkit = fontkitNS.default || fontkitNS;
 
 // ---------------- Constants ----------------
 const CURVE_STEPS = 8; // bezier flattening resolution
-// Circle mode debug: overlay the grid lines, cell centres and each
-// glyph's bitmap frame; log the FreeType init time to the console.
-const DEBUG_GRID = false;
-// Opacity of the thin guides drawn over the pattern in the text colour:
-// the physics brush ring and the Diamond grid.
-const GUIDE_ALPHA = 0.35;
 const DIAMOND_GRID_LINE_WIDTH = 0.5; // px
 // Diamond mode: how far (px) every clip parallelogram is expanded outward,
 // so antialiasing leaves no hairline gaps between neighbouring pieces.
 const DIAMOND_SEAM_OVERLAP = 0.4;
 
-// Single sources of truth for the app's defaults. Initial state, the DOM
-// controls (seeded below) and "Reset settings" all derive from these, so
-// a default is changed in exactly one place and can't drift out of sync.
-const TEXT_DEFAULTS = { fontSize: 150, lineHeightPct: 120 };
-const COLOR_DEFAULTS = { bg: '#F5F5F5', text: '#000C14' };
+// ---------------- Render data ----------------
 
-// Canvas text padding, read live from the --canvas-padding CSS variable
-// so the #text-input padding and the canvas layout margin share one
-// source of truth and can never desync. Called at the top of each
-// function that lays out or positions text, so it always reflects the
-// current computed value (e.g. after a responsive change).
-function getCanvasPadding() {
-  const v = getComputedStyle(document.documentElement)
-    .getPropertyValue('--canvas-padding');
-  return parseFloat(v) || 48; // fallback if unset
-}
-
-// ---------------- App state ----------------
-const state = {
-  fontSize: TEXT_DEFAULTS.fontSize,
-  lineHeightPct: TEXT_DEFAULTS.lineHeightPct, // % of font size
-  // Shape params (null here) are seeded from their sliders' defaultValue.
-  thickness: null,   // line thickness px
-  gap: null,         // line gap px
-  angle: null,       // pattern rotation in degrees (0 = horizontal)
-  align: 'left',     // 'left' | 'center' | 'right' — per-line alignment
-  mode: 'line',      // fill mode: 'line' | 'circle' | 'diamond'
-  diameter: null,    // circle diameter px
-  circleGap: null,   // circle gap px
-  diamondDistance: null, // px between neighbouring parallel grid lines (perpendicular)
-  diamondAngle: null,    // rhombus top/bottom corner angle in degrees
-  diamondShiftX: null,   // cell content shift along ex, % of the cell
-  diamondShiftY: null,   // cell content shift along ey, % of the cell
-  diamondShowGrid: null, // grid overlay visible
-  bgColor: COLOR_DEFAULTS.bg,     // canvas background (cross-step)
-  textColor: COLOR_DEFAULTS.text, // pattern fill      (cross-step)
-  axes: {},          // { axisTag: value } for variable fonts
-  expanded: false,
-};
-
-// Loaded font + derived render data.
-let font = null;            // base fontkit Font
-let fontInstance = null;    // variation-applied instance (or base font)
-let fontBytes = null;       // the font file's bytes (FreeType face source)
 let fontFaceUrl = null;     // blob URL backing the @font-face
 let currentLines = [];      // [{x,y,w,h,angle}] glyph-clipped strokes
 let currentDots = [];       // [{x,y,r}] circle-mode dots (cell centres)
@@ -342,8 +298,8 @@ function clipLineToPolygons(ox, oy, dx, dy, nx, ny, polys) {
 // so the offset matches the glyphs fontkit actually draws.
 function widthPx(str, size) {
   if (!str) return 0;
-  const upm = fontInstance.unitsPerEm || font.unitsPerEm;
-  return (fontInstance.layout(str).advanceWidth * size) / upm;
+  const upm = shared.fontInstance.unitsPerEm || shared.font.unitsPerEm;
+  return (shared.fontInstance.layout(str).advanceWidth * size) / upm;
 }
 
 // ---- Line breaking: the browser is the single source of truth ----
@@ -407,7 +363,7 @@ function getLineMirror() {
 // checks probe sizes / axis values the textarea doesn't have yet.
 function layoutLinesAtSize(text, size) {
   const margin = getCanvasPadding();
-  const availW = p5Instance.width - 2 * margin;
+  const availW = shared.p5.width - 2 * margin;
 
   const mirror = getLineMirror();
   const cs = getComputedStyle(textInput);
@@ -487,7 +443,7 @@ function textFits(size, lhPct) {
   const margin = getCanvasPadding();
   const lines = layoutLinesAtSize(textInput.value, size);
   const blockH = lines.length * size * (lhPct / 100);
-  return blockH <= (p5Instance.height - 2 * margin);
+  return blockH <= (shared.p5.height - 2 * margin);
 }
 
 // True if `text` fits vertically at the current font size + line
@@ -497,7 +453,7 @@ function fitsVertically(text) {
   const margin = getCanvasPadding();
   const lines = layoutLinesAtSize(text, state.fontSize);
   const blockH = lines.length * state.fontSize * (state.lineHeightPct / 100);
-  return blockH <= (p5Instance.height - 2 * margin);
+  return blockH <= (shared.p5.height - 2 * margin);
 }
 
 // Does the whole text fit the canvas at `size`, in height AND width?
@@ -505,7 +461,7 @@ function fitsVertically(text) {
 // character (nothing left to break) can still be too wide.
 function textFitsCanvas(size) {
   if (!textFits(size, state.lineHeightPct)) return false;
-  const availW = p5Instance.width - 2 * getCanvasPadding();
+  const availW = shared.p5.width - 2 * getCanvasPadding();
   return layoutLinesAtSize(textInput.value, size)
     .every((line) => [...line].length > 1 || widthPx(line, size) <= availW);
 }
@@ -515,10 +471,10 @@ function textFitsCanvas(size) {
 // grows the size and never edits the text. May go below the slider's
 // usual minimum (see syncFontSizeMin). Doesn't rebuild the pattern.
 function shrinkFontToFit() {
-  if (!fontInstance || !textInput.value) return;
+  if (!shared.fontInstance || !textInput.value) return;
   // No room inside the padding at all: no size fits, so change nothing.
   const margin = getCanvasPadding();
-  if (Math.min(p5Instance.width, p5Instance.height) <= 2 * margin) return;
+  if (Math.min(shared.p5.width, shared.p5.height) <= 2 * margin) return;
   if (textFitsCanvas(state.fontSize)) return;
 
   let lo = 1, hi = state.fontSize - 1, best = null;
@@ -576,8 +532,8 @@ function rebuildPattern() {
   clearDiamondCutError();
   // Circle mode is cached: skip the whole rebuild (glyph bitmaps -> dots)
   // when none of its inputs changed since the last one.
-  const key = state.mode === 'circle' && fontInstance ? circleCacheKey() : null;
-  if (key !== null && key === circleBuiltKey && fontInstance === circleBuiltInst) return;
+  const key = state.mode === 'circle' && shared.fontInstance ? circleCacheKey() : null;
+  if (key !== null && key === circleBuiltKey && shared.fontInstance === circleBuiltInst) return;
 
   currentLines = [];
   currentDots = [];
@@ -587,12 +543,12 @@ function rebuildPattern() {
   diamondGlyphs = [];
   circleBuiltKey = null;
   circleBuiltInst = null;
-  if (!fontInstance) { renderDotsLayer(); return; }
+  if (!shared.fontInstance) { renderDotsLayer(); return; }
   if (key !== null) {
     // Mark as built up front so every exit below (including "no ink")
     // is cached too; the dots layer is repainted on all of them.
     circleBuiltKey = key;
-    circleBuiltInst = fontInstance;
+    circleBuiltInst = shared.fontInstance;
     try { buildPattern(); } finally { renderDotsLayer(); }
     return;
   }
@@ -609,7 +565,7 @@ function rebuildPattern() {
 function circleCacheKey() {
   return JSON.stringify([
     textInput.value, state.fontSize, state.lineHeightPct, state.align,
-    state.diameter, state.circleGap, p5Instance.width, p5Instance.height,
+    state.diameter, state.circleGap, shared.p5.width, shared.p5.height,
     circlePpem(), !!ftFace,
   ]);
 }
@@ -637,15 +593,15 @@ function buildPattern() {
 
   const margin = getCanvasPadding();
   const { lines, lineHeight } = layoutLines(textInput.value);
-  const upm = fontInstance.unitsPerEm || font.unitsPerEm;
+  const upm = shared.fontInstance.unitsPerEm || shared.font.unitsPerEm;
   const scale = state.fontSize / upm;
-  const firstBaseline = margin + fontInstance.ascent * scale;
+  const firstBaseline = margin + shared.fontInstance.ascent * scale;
 
   // Each line's X origin is offset by its rendered width vs the available
   // width so the block aligns left / center / right. widthPx() is the
   // same measurement the wrap logic uses, so the end of a right-aligned
   // line lands exactly on the right margin.
-  const availW = p5Instance.width - 2 * margin;
+  const availW = shared.p5.width - 2 * margin;
   const polys = []; // line mode: every (variation-applied) glyph contour
   const cells = new Set(); // circle mode: occupied cells "col,row" (union of glyph bitmaps)
   const ppem = circlePpem();
@@ -695,7 +651,7 @@ function buildPattern() {
 // baselineRow - top + r); cells collect in `cells` (a Set, so
 // overlapping bitmaps union).
 function addLineHintedCells(text, originX, baselineRow, scale, step, ppem, cells) {
-  const run = fontInstance.layout(text);
+  const run = shared.fontInstance.layout(text);
   const toCells = (fu) => Math.round((fu * scale) / step); // font units -> whole cells
   let penX = 0;
   let prev = null; // { col, bm, kern } of the previous glyph inside the current word
@@ -749,7 +705,7 @@ function isWhitespaceGlyph(glyph) {
 // Occupied cells -> currentDots (cell centres), skipping cells whose
 // centre is off the canvas.
 function dotsFromCells(cells, step) {
-  const w = p5Instance.width, h = p5Instance.height;
+  const w = shared.p5.width, h = shared.p5.height;
   const r = state.diameter / 2;
   for (const key of cells) {
     const comma = key.indexOf(',');
@@ -763,7 +719,7 @@ function dotsFromCells(cells, step) {
 // An empty offscreen p5.Graphics matching the main canvas's size and
 // pixelDensity: `layer` itself, resized if needed, or a new one if null.
 function clearedLayer(layer) {
-  const p = p5Instance, w = p.width, h = p.height, pd = p.pixelDensity();
+  const p = shared.p5, w = p.width, h = p.height, pd = p.pixelDensity();
   if (!layer) {
     layer = p.createGraphics(w, h);
     layer.pixelDensity(pd);
@@ -783,7 +739,7 @@ function clearedLayer(layer) {
 // colour change.
 let dotsLayer = null;
 function renderDotsLayer() {
-  if (!p5Instance) return;
+  if (!shared.p5) return;
   const g = dotsLayer = clearedLayer(dotsLayer);
   if (!currentDots.length) return;
   g.noStroke();
@@ -865,7 +821,7 @@ function drawDiamondText(p) {
 function diamondGeometryKey() {
   return [
     state.diamondDistance, state.diamondAngle, state.diamondShiftX, state.diamondShiftY,
-    p5Instance.width, p5Instance.height,
+    shared.p5.width, shared.p5.height,
   ].join('|');
 }
 
@@ -933,7 +889,7 @@ function drawDiamondGrid(p) {
 // that has an outline. Glyph paths are in font units, y-up; `tf` maps
 // them to canvas px (scale by `scale`, flip y about the baseline).
 function addLineOutlines(text, originX, baselineY, scale, addGlyph) {
-  const run = fontInstance.layout(text);
+  const run = shared.fontInstance.layout(text);
   let penX = 0;
   for (let i = 0; i < run.glyphs.length; i++) {
     const glyph = run.glyphs[i];
@@ -1036,7 +992,7 @@ const sketch = (p) => {
     p.resizeCanvas(host.clientWidth, host.clientHeight);
     // Available width/height changed: re-fit and rebuild. In Step 2 the
     // text isn't on screen; returnToStep1() re-fits it instead.
-    if (font && !state.expanded) {
+    if (shared.font && !state.expanded) {
       shrinkFontToFit();
       rebuildPattern();
     }
@@ -1048,7 +1004,7 @@ const sketch = (p) => {
 
     p.background(state.bgColor);
 
-    if (!font) {
+    if (!shared.font) {
       // No font yet: the empty-state caption/button/hint live in the
       // HTML overlay, so the canvas just shows its plain background.
       return;
@@ -1160,7 +1116,7 @@ const sketch = (p) => {
   };
 };
 
-const p5Instance = new p5(sketch);
+shared.p5 = new p5(sketch);
 
 // =========================================================
 // Undo (Cmd/Ctrl+Z) / Redo (Cmd/Ctrl+Shift+Z) for drag actions.
@@ -1338,7 +1294,7 @@ const PHYSICS_MODES = ['line', 'circle', 'diamond'];
 function syncExpandBtn() {
   if (!PHYSICS_MODES.includes(state.mode)) expandBtn.disabled = true;
   else if (state.mode === 'diamond') {
-    expandBtn.disabled = !font || state.expanded || !diamondTextPath ||
+    expandBtn.disabled = !shared.font || state.expanded || !diamondTextPath ||
       diamondCutter !== 'ready' || diamondCutting;
   }
 }
@@ -1540,8 +1496,8 @@ async function loadFontFile(file, { label } = {}) {
   // still happens, surface the error instead of dying silently with the
   // UI half-updated.
   try {
-    font = parsed;
-    fontBytes = bytes;
+    shared.font = parsed;
+    shared.fontBytes = bytes;
     freetypeFontChanged(); // drop the old FreeType face (+ new one in Circle mode)
     fontError.hidden = true;
 
@@ -2272,7 +2228,7 @@ window.addEventListener('drop', (e) => e.preventDefault());
 const canvasHost = document.getElementById('canvas-host');
 canvasHost.addEventListener('dragover', (e) => {
   e.preventDefault();
-  if (font) return;
+  if (shared.font) return;
   canvasHost.classList.add('drag-active');
 });
 canvasHost.addEventListener('dragleave', () => {
@@ -2281,7 +2237,7 @@ canvasHost.addEventListener('dragleave', () => {
 canvasHost.addEventListener('drop', (e) => {
   e.preventDefault();
   canvasHost.classList.remove('drag-active');
-  if (font) return;
+  if (shared.font) return;
   cancelPendingPick();
   loadFontFile(e.dataTransfer.files[0]);
 });
@@ -2344,7 +2300,7 @@ function clampAxis(tag, requested) {
   const current = state.axes[tag];
   if (requested === current || axisFits(tag, requested)) return requested;
 
-  const ax = font.variationAxes[tag];
+  const ax = shared.font.variationAxes[tag];
   const step = axisStep(ax);
   const decimals = step < 1 ? 1 : 0;
   const eps = 1e-9;
@@ -2445,9 +2401,9 @@ function buildAxisSliders(f) {
 // Recompute the variation-applied font instance from state.axes.
 // Static fonts (no axes) just use the base font.
 function updateFontInstance() {
-  if (!font) { fontInstance = null; return; }
-  const hasAxes = font.variationAxes && Object.keys(font.variationAxes).length;
-  fontInstance = hasAxes ? font.getVariation(state.axes) : font;
+  if (!shared.font) { shared.fontInstance = null; return; }
+  const hasAxes = shared.font.variationAxes && Object.keys(shared.font.variationAxes).length;
+  shared.fontInstance = hasAxes ? shared.font.getVariation(state.axes) : shared.font;
   applyFreeTypeAxes(); // keep the FreeType face on the same instance
 }
 
@@ -2499,7 +2455,7 @@ function loadFreeType() {
 // the current font. The notice is a circle-only control, so applyModeUI
 // hides it in Line mode.
 function updateCircleError() {
-  const faceFailed = !!(ft && fontBytes && ftFaceBytes === fontBytes && !ftFace);
+  const faceFailed = !!(ft && shared.fontBytes && ftFaceBytes === shared.fontBytes && !ftFace);
   const failed = ftInitFailed || faceFailed;
   circleError.hidden = !failed;
   if (failed) {
@@ -2516,11 +2472,11 @@ function updateCircleError() {
 function ensureFreeType() {
   // After a failed init, don't retry (the rejection handler's rebuild
   // would call this again and loop).
-  if (ftInitFailed || state.mode !== 'circle' || !fontBytes) return;
+  if (ftInitFailed || state.mode !== 'circle' || !shared.fontBytes) return;
   if (ft) { syncFreeTypeFace(); return; }
   loadFreeType().then(() => {
     // The font or mode may have changed while the module loaded.
-    if (state.mode !== 'circle' || !fontBytes) return;
+    if (state.mode !== 'circle' || !shared.fontBytes) return;
     syncFreeTypeFace();
     rebuildPattern();
   }, () => { if (state.mode === 'circle') rebuildPattern(); });
@@ -2528,15 +2484,15 @@ function ensureFreeType() {
 
 // Build the face for fontBytes if it isn't the current one.
 function syncFreeTypeFace() {
-  if (!ft || ftFaceBytes === fontBytes) return;
+  if (!ft || ftFaceBytes === shared.fontBytes) return;
   disposeFreeTypeFace();
   try {
-    ftFace = ft.newFace(fontBytes);
-    ftFaceBytes = fontBytes;
+    ftFace = ft.newFace(shared.fontBytes);
+    ftFaceBytes = shared.fontBytes;
   } catch (err) {
     console.error('[FreeType] face creation failed', err);
     ftFace = null;
-    ftFaceBytes = fontBytes; // don't retry the same bytes on every call
+    ftFaceBytes = shared.fontBytes; // don't retry the same bytes on every call
     return;
   }
   applyFreeTypeAxes();
@@ -2561,8 +2517,8 @@ function freetypeFontChanged() {
 // Apply state.axes to the face (FT_Set_Var_Design_Coordinates, axes in
 // fvar order = fontkit's variationAxes key order; 16.16 fixed point).
 function applyFreeTypeAxes() {
-  if (!ftFace || ftFaceBytes !== fontBytes || !font) return;
-  const axes = font.variationAxes ? Object.entries(font.variationAxes) : [];
+  if (!ftFace || ftFaceBytes !== shared.fontBytes || !shared.font) return;
+  const axes = shared.font.variationAxes ? Object.entries(shared.font.variationAxes) : [];
   if (!axes.length) return;
   const values = axes.map(([tag, ax]) => state.axes[tag] ?? ax.default);
   const key = values.join(',');
@@ -2646,8 +2602,8 @@ function applyVariationCSS() {
 // that does — the same way Reset treats font size and line height.
 // No-op for static fonts.
 function resetAxesToDefaults() {
-  if (!font || !font.variationAxes) return;
-  for (const [tag, ax] of Object.entries(font.variationAxes)) {
+  if (!shared.font || !shared.font.variationAxes) return;
+  for (const [tag, ax] of Object.entries(shared.font.variationAxes)) {
     const v = clampAxis(tag, ax.default);
     state.axes[tag] = v;
     const slider = document.getElementById(`axis-${tag}`);
@@ -2942,7 +2898,7 @@ textInput.addEventListener('input', () => {
 // rotation locked. Diamond mode: one polygon per piece of ink, cut first
 // (cutDiamondAndExpand), which takes a moment.
 expandBtn.addEventListener('click', () => {
-  if (state.expanded || !font || !PHYSICS_MODES.includes(state.mode)) return;
+  if (state.expanded || !shared.font || !PHYSICS_MODES.includes(state.mode)) return;
   rebuildPattern();
   if (state.mode === 'diamond') { void cutDiamondAndExpand(); return; }
   if (state.mode === 'circle' ? !currentDots.length : !currentLines.length) return;
@@ -2963,10 +2919,10 @@ async function cutDiamondAndExpand() {
   let pieces = null; // stays null if abandoned
   let failed = false;
   try {
-    const grid = diamondGrid(p5Instance.width, p5Instance.height, state.diamondDistance, state.diamondAngle);
+    const grid = diamondGrid(shared.p5.width, shared.p5.height, state.diamondDistance, state.diamondAngle);
     pieces = await diamondPieces({
       glyphs: diamondGlyphs,
-      scale: state.fontSize / (fontInstance.unitsPerEm || font.unitsPerEm),
+      scale: state.fontSize / (shared.fontInstance.unitsPerEm || shared.font.unitsPerEm),
       grid,
       distance: state.diamondDistance,
       zones: diamondZones(state.diamondShiftX / 100, state.diamondShiftY / 100, grid),
@@ -3186,8 +3142,8 @@ textSwatch.addEventListener('click', () => {
 exportBtn.addEventListener('click', () => {
   if (!state.expanded) return;
 
-  const w = p5Instance.width;
-  const h = p5Instance.height;
+  const w = shared.p5.width;
+  const h = shared.p5.height;
   // Background rectangle first, behind all pattern rectangles.
   let rects =
     `  <rect x="0" y="0" width="${w}" height="${h}" fill="${state.bgColor}" />\n`;
