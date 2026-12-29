@@ -1,13 +1,14 @@
 // =============================================================
-// diamond.js
+// modes/diamond-cut.js
 // Diamond mode: cuts the shifted text into pieces for the physics step.
-// Pure geometry (no DOM, no app state): index.html passes in the glyphs, the
+// Pure geometry (no DOM, no app state): modes/diamond.js passes in the glyphs, the
 // grid and the zones, and gets items for initPhysics(..., 'poly') back.
 //
 // Path booleans come from paper.js and the collision shapes from poly-decomp.
 // Both are classic scripts in vendor/, loaded on the first loadCutter() call.
 // =============================================================
-import { polyCollision } from './physics.js';
+import { polyCollision } from '../physics.js';
+import { diamondRange } from './diamond-grid.js';
 
 // Overlap (px) between neighbouring zones INSIDE a cell, so that merging them
 // never has to deal with exactly coincident edges.
@@ -37,8 +38,8 @@ function loadScript(src) {
 export function loadCutter() {
   loading ??= (async () => {
     await Promise.all([
-      loadScript('./vendor/paper/paper-core.min.js'),
-      loadScript('./vendor/poly-decomp/decomp.min.js'),
+      loadScript('../vendor/paper/paper-core.min.js'),
+      loadScript('../vendor/poly-decomp/decomp.min.js'),
     ]);
     if (!window.paper || !window.decomp) throw new Error('Diamond libraries are missing');
     // A project without an element: paper.js keeps a private 1x1 canvas that is
@@ -79,7 +80,7 @@ export async function diamondPieces({ glyphs, scale, grid, distance, zones, over
     if (!outline) outlines.set(glyph.id, outline = resolvedOutline(glyph.path));
     const shape = outline.clone();
     shape.transform(new paper.Matrix(scale, 0, 0, -scale, glyph.x, glyph.y));
-    const range = gridRange(grid, shape.bounds);
+    const range = diamondRange(grid, shape.bounds);
     const strips = new Map();
     for (const zone of zones) {
       // Where the zone's content comes from: its range minus the shift. Only
@@ -98,7 +99,7 @@ export async function diamondPieces({ glyphs, scale, grid, distance, zones, over
           if (!(await pause())) return null;
         }
         if (strip.isEmpty()) continue;
-        const { jMin, jMax } = gridRange(grid, strip.bounds);
+        const { jMin, jMax } = diamondRange(grid, strip.bounds);
         for (let j = Math.floor(jMin - v1); j <= jMax - v0; j++) {
           const fragment = cut(strip, grid, range.iMin - 1, range.iMax + 1, j + v0, j + v1);
           if (!(await pause())) return null;
@@ -133,18 +134,6 @@ function resolvedOutline(path) {
   }
   for (const child of out.children) child.closed = true;
   return out.unite();
-}
-
-// Extent of paper.js bounds in grid coordinates.
-function gridRange({ ex, ey, origin }, { left, top, right, bottom }) {
-  const det = ex.x * ey.y - ex.y * ey.x;
-  const is = [], js = [];
-  for (const [x, y] of [[left, top], [right, top], [left, bottom], [right, bottom]]) {
-    const dx = x - origin.x, dy = y - origin.y;
-    is.push((dx * ey.y - dy * ey.x) / det);
-    js.push((ex.x * dy - ex.y * dx) / det);
-  }
-  return { iMin: Math.min(...is), iMax: Math.max(...is), jMin: Math.min(...js), jMax: Math.max(...js) };
 }
 
 // The part of `shape` inside a grid-coordinate parallelogram.

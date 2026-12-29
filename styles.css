@@ -1,0 +1,1143 @@
+* { box-sizing: border-box; }
+
+/* ---- Design tokens (single source of truth) ---- */
+:root {
+  /* colors */
+  --main-bg: #f5f5f5;           /* page background (grey) */
+  --sidebar-bg: #ffffff;        /* floating sidebar card */
+  --text-main: #000c14;
+  --text-main-disabled: #000c14b2;
+  --accent: #148bfd;            /* interface accent */
+  --card-bg: #f6fafe;
+  --card-bg-disabled: #f4f7fb;
+  --input-bg: #ffffffe5;
+  --input-border: #d7e9fe;
+  --input-label: #000c14;
+  --input-text: #000c14;
+  --input-unit: #96c1ee;
+  --slider-track: #aad2ff;
+  --slider-filled: #148bfd;
+  --slider-handle: #148bfd;
+  --btn-primary-bg: #148bfd;
+  --btn-primary-text: #ffffff;
+  --btn-secondary-text: #148bfd;
+  --btn-secondary-border: #148bfd;
+  --social-bg: #000c14;
+  --link-text: #148bfd;
+  --step-icon-bg: #000c14;
+  --step-icon-bg-disabled: #000c1499;
+  --step-icon-text: #ffffff;
+  /* button primary states */
+  --btn-primary-bg-hover: #0882f7;
+  --btn-primary-bg-pressed: #0882f7;
+  --btn-primary-text-pressed: #ebebeb;
+  --btn-primary-divider: #ffffffcc;
+  /* button secondary states */
+  --btn-secondary-text-hover: #0972d7;
+  --btn-secondary-border-hover: #0972d7;
+  --btn-secondary-text-pressed: #0a63b8;
+  --btn-secondary-border-pressed: #0a63b8;
+  /* number input states */
+  --input-unit-hover: #7bb1ea;
+  --input-border-hover: #b9d9fe;
+  --input-bg-hover: #ffffff;
+  --input-bg-active: #ffffff;
+  --input-border-active: #a5cffd;
+  --input-unit-active: #7bb1ea;
+  --input-placeholder: #000c1466;  /* 40% of #000c14 */
+  /* dropdowns (font picker results) */
+  --dropdown-bg: #ffffff;
+  --dropdown-bg-hover: #ebf5fe;  /* highlighted option */
+  /* feedback */
+  --error-text: #c0392b;
+  --tag-text: #5aa6f2;          /* small accent labels ("Variable") */
+  /* slider hover */
+  --slider-track-hover: #7cb9fe;
+  /* social button states */
+  --social-bg-hover: #148bfd;
+  --social-bg-pressed: #0882f7;
+  /* link button (Credits) states */
+  --link-text-hover: #0972d7;
+  --link-text-pressed: #0a63b8;
+  --link-bg-hover: #edf5fc;
+  --link-bg-pressed: #e5f0fb;
+  /* elevation */
+  --shadow-color: #000c141f;    /* 12% of #000c14 */
+  /* canvas */
+  --canvas-bg: #f5f5f5;
+  --canvas-text: #000000;
+  /* text selection + caret — recomputed from the canvas background
+     luminance in JS (updateSelectionColor); defaults match the light bg. */
+  --selection-bg: rgba(0, 12, 20, 0.18);
+  --caret-color: #000c14;
+  /* radii */
+  --radius-card: 20px;
+  --radius-button: 8px;
+  --radius-input: 4px;
+  --radius-sidebar: 28px;
+  /* spacing */
+  --sidebar-pad-h: 16px;
+  --sidebar-pad-v: 32px;
+  --blocks-spacing: 24px;
+  --section-header-margin: 8px;
+  --card-padding: 16px;
+  --card-row-margin: 12px;
+  --common-settings-margin: 16px;
+  --card-blocks-margin: 16px;
+  --card-buttons-margin: 8px;
+  --input-label-margin: 12px;
+  --input-slider-margin: 4px;
+  --input-unit-margin: 4px;
+  --input-pad-h: 8px;
+  --input-pad-v: 4px;
+  --social-buttons-margin: 8px;
+  --canvas-padding: 48px;   /* single source of truth: drives BOTH the
+                               #text-input padding and the JS canvas text
+                               margin (getCanvasPadding), so they can't
+                               desync */
+  --link-button-pad-h: 12px;
+  --link-button-pad-v: 8px;
+  --btn-regular-pad-h: 16px;
+  --btn-regular-pad-v: 12px;
+  /* empty state */
+  --empty-text: rgba(0, 0, 0, 0.5);   /* caption + drop hint text */
+  --empty-state-margin: 24px;         /* caption -> button */
+  --empty-state-margin-button: 16px;  /* picker -> drop hint */
+  /* segmented control */
+  --seg-default-bg: #ffffff;
+  --seg-selected-bg: #148bfd;
+  --seg-selected-contents: #ffffff;
+  --seg-default-contents: #000c14;
+  --seg-selected-bg-hover: #0882f7;
+  --seg-default-bg-hover: #ebf5fe;
+  --radius-segmented: 8px;
+  /* gap between the two colour input columns */
+  --input-row-margin: 8px;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: var(--text-main);
+}
+
+/* Split layout, full viewport height. Grey page background: the sidebar
+   is a white card floating above it, the canvas sits on the grey too. */
+#app {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  background: var(--main-bg);
+}
+
+/* Left: fixed-width control panel — a white, square-cornered column
+   flush to every edge of the viewport. (An earlier rounded + shadowed
+   treatment was reverted: the rounding clashed with the scrollbar.) */
+#panel {
+  width: 300px;
+  flex: 0 0 300px;
+  background: var(--sidebar-bg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+  z-index: 1;
+}
+/* Scrollable content region; the footer stays pinned below it. */
+#panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sidebar-pad-v) var(--sidebar-pad-h);
+}
+
+/* Sidebar footer: social icons + Credits, pinned to the bottom. */
+#sidebar-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--social-buttons-margin);
+  background: var(--sidebar-bg);
+  padding: 16px var(--sidebar-pad-h);
+}
+.credits-wrap {
+  position: relative;
+  margin-left: auto; /* push Credits to the right of the icons */
+}
+#credits-btn {
+  border: none;
+  background: none;
+  padding: var(--link-button-pad-v) var(--link-button-pad-h);
+  border-radius: var(--radius-button);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--link-text);
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+#credits-btn:hover {
+  color: var(--link-text-hover);
+  background: var(--link-bg-hover);
+}
+#credits-btn:active {
+  color: var(--link-text-pressed);
+  background: var(--link-bg-pressed);
+}
+/* Credits popover: styled like a control card, anchored above the
+   button and kept inside the sidebar. */
+#credits-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: 240px;
+  background: var(--social-bg);
+  border-radius: var(--radius-card);
+  padding: var(--card-padding);
+  z-index: 20;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--sidebar-bg);
+}
+#credits-popover p { margin: 0 0 8px; }
+#credits-popover p:last-child { margin-bottom: 0; }
+#credits-popover a { color: var(--link-text); text-decoration: none; }
+#credits-popover a:hover {
+  color: var(--slider-track);   /* #aad2ff, same as unfilled slider track */
+  text-decoration: underline;
+}
+
+/* Right: canvas host fills remaining width */
+#canvas-host {
+  flex: 1 1 auto;
+  position: relative;
+  overflow: hidden;
+  /* Unlike hidden, clip can't be scrolled by the browser to follow the
+     caret when the text is larger than the canvas (see textFrame). */
+  overflow: clip;
+  min-width: 0; /* needed with clip, or the canvas can't get narrower */
+}
+
+#panel-logo {
+  width: 100%;
+  height: auto;
+  display: block;
+  margin-bottom: var(--blocks-spacing);
+}
+
+/* Inline logos paint in the dark token via currentColor, so changing
+   --social-bg repaints them automatically. */
+#panel-logo, #mobile-logo { color: var(--social-bg); }
+
+/* Card grouping for a set of related controls. Used by both step cards,
+   which layer the accordion's collapsed state on top (see .step-card
+   below). */
+.card {
+  background: var(--card-bg);
+  border-radius: var(--radius-card);
+  padding: var(--card-padding);
+  margin-bottom: var(--blocks-spacing);
+}
+
+/* ---- Two-step accordion cards ---- */
+/* The strip is positioned relative to the card so it can hang flush to
+   the card's bottom edge when collapsed. */
+.step-card { position: relative; }
+
+.step-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: var(--card-blocks-margin);
+}
+.step-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--step-icon-bg);
+  color: var(--step-icon-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+.step-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-main);
+}
+
+/* Button group at the bottom of a step card: secondary stacked ABOVE
+   primary, each full width on its own line. */
+.button-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-buttons-margin);
+  margin-top: var(--card-blocks-margin);
+}
+.button-group .action {
+  width: 100%;
+  margin-bottom: 0;
+}
+
+/* Collapsed step 1: two stacked rounded layers, matching the Figma
+   "button subcard" + "Step=1, State=Disabled" card. Both layers sit in
+   normal flow; the grey plate has a -20px bottom margin so it overlaps
+   the blue button below it by 20px, and the blue button has a 28px top
+   padding — so the label lands 28 - 20 = 8px below the plate's bottom
+   edge (Figma subcard padding-t 28 / padding-b 8). `isolation` scopes
+   the z-index so the grey plate (z 2) stays above the blue (z 1). The
+   card itself is a bare container. */
+.step-card.collapsed {
+  background: transparent;
+  padding: 0;
+  isolation: isolate;
+}
+.step-card.collapsed .step-body { display: none; }
+.step-card.collapsed .step-icon { background: var(--step-icon-bg-disabled); }
+.step-card.collapsed .step-title { color: var(--text-main-disabled); }
+
+/* Grey header plate: normal flow, fully rounded, overlapping the blue
+   layer below it by 20px and painted on top of it. */
+.step-card.collapsed .step-header {
+  position: relative;
+  z-index: 2;
+  margin: 0 0 -20px;
+  padding: var(--card-padding);
+  background: var(--card-bg-disabled);
+  border-radius: var(--radius-card);
+}
+
+/* Blue "go back to text settings" button: the outer layer below the
+   plate. Figma subcard paddings — top 28, bottom 8, sides 16 — so the
+   label sits 8px below the plate; only the bottom corners are rounded
+   (the square top is tucked under the plate). */
+.step-card.collapsed .step-strip {
+  display: block;
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  margin: 0;
+  padding: 28px 16px 8px;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  border: none;
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;                /* Subcaption style (Inter Medium 12/16) */
+  line-height: 16px;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.step-card:not(.collapsed) .step-strip { display: none; }
+.step-card.collapsed .step-strip:hover { background: var(--btn-primary-bg-hover); }
+.step-card.collapsed .step-strip:active {
+  background: var(--btn-primary-bg-pressed);
+  color: var(--btn-primary-text-pressed);
+}
+
+/* One slider control: a form-field row (label + number + unit) above
+   the slider itself. */
+.control { margin-bottom: var(--card-row-margin); }
+.control:last-child { margin-bottom: 0; }
+
+/* Variable-font axis sliders are injected here. Separate the last axis
+   from the next control; collapse entirely for static fonts (no axes). */
+#axes-container { margin-bottom: var(--card-row-margin); }
+#axes-container:empty { display: none; margin-bottom: 0; }
+
+/* Form-field row: [label + unit] on the left, number input pinned right. */
+.field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--input-label-margin);   /* 12px between label wrap and input */
+  margin-bottom: var(--input-slider-margin);
+}
+.label-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;                          /* label <-> unit */
+}
+.label-wrap label {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--input-label);
+  margin: 0;
+}
+.label-wrap .unit {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--input-unit);          /* light blue */
+}
+
+/* Editable number field paired with each slider. */
+.num-input {
+  flex: 0 0 auto;
+  width: 56px;
+  text-align: right;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-input);
+  padding: var(--input-pad-v) var(--input-pad-h);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--input-text);
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.num-input:not(:disabled):hover {
+  border-color: var(--input-border-hover);
+  background: var(--input-bg-hover);
+}
+.num-input:not(:disabled):focus {
+  background: var(--input-bg-active);
+  border-color: var(--input-border-active);
+  outline: none;
+}
+/* Strip the native number spinners so the field stays compact. */
+.num-input::-webkit-outer-spin-button,
+.num-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.num-input { -moz-appearance: textfield; appearance: textfield; }
+
+/* On/off switch: a real checkbox, pinned right in a .field-row. */
+.switch {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 0 0 auto;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  border-radius: 10px;
+  background: var(--slider-track);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--seg-default-bg);
+  transition: transform 0.12s ease;
+}
+.switch:checked { background: var(--seg-selected-bg); }
+.switch:checked::before { transform: translateX(16px); }
+.switch:not(:checked):not(:disabled):hover { background: var(--slider-track-hover); }
+.switch:checked:not(:disabled):hover { background: var(--seg-selected-bg-hover); }
+.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ===== Common settings block (colour inputs) =====
+   Sits between the upload control and Step 1. */
+#common-settings {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: var(--blocks-spacing);
+}
+
+/* ---- Segmented control (used by the alignment selector) ---- */
+.segmented-control {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  background: var(--seg-default-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-segmented);
+  overflow: hidden;
+}
+.seg-item {
+  position: relative;
+  flex: 1 0 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: none;
+  background: transparent;
+  color: var(--seg-default-contents);
+  cursor: pointer;
+}
+.seg-item svg {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;        /* prevent flex from stretching the icon */
+  display: block;
+}
+/* Thin 1px / 22px divider between adjacent segments. */
+.seg-item + .seg-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 22px;
+  background: var(--input-border);
+}
+.seg-item.selected {
+  background: var(--seg-selected-bg);
+  color: var(--seg-selected-contents);
+}
+/* Hover backgrounds for enabled segments (align selector). */
+.seg-item:not(.selected):not(:disabled):hover { background: var(--seg-default-bg-hover); }
+.seg-item.selected:not(:disabled):hover { background: var(--seg-selected-bg-hover); }
+/* Suppress the divider on either edge of a selected segment. */
+.seg-item.selected::before,
+.seg-item.selected + .seg-item::before { display: none; }
+/* Alignment selector shares the card's row rhythm with the sliders. */
+#align-selector { margin-bottom: var(--card-row-margin); }
+/* Fill-mode selector (top of #common-settings): 24px pattern icons. */
+#mode-selector { margin-bottom: var(--common-settings-margin); }
+#mode-selector .seg-item svg { width: 24px; height: 24px; }
+
+/* ---- Colour settings (Background + Text). Each row pairs a hex text
+   field with a square swatch; Coloris binds to the field (via its
+   data-coloris attribute) and the swatch opens that picker. Both write
+   state.bgColor / state.textColor, which the canvas reads every frame. ---- */
+.color-settings {
+  display: flex;
+  gap: var(--input-row-margin);
+  width: 100%;
+}
+.combined-input-group {
+  flex: 1 0 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.combined-input-group label {
+  font: 500 14px/18px 'Inter';
+  color: var(--input-label);
+  padding-left: 2px;
+}
+.combined-input {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+}
+.hex-input {
+  flex: 1 0 0;
+  min-width: 0;
+  height: 32px;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-right: none;
+  border-radius: var(--radius-input) 0 0 var(--radius-input);
+  padding: 4px 8px;
+  font: 500 14px/18px 'Inter';
+  color: var(--input-text);
+}
+.swatch {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border: 1px solid var(--input-border);
+  border-radius: 0 var(--radius-input) var(--radius-input) 0;
+  cursor: pointer;
+  padding: 0;
+}
+/* Hover / active states recolor the field and its swatch TOGETHER, so the
+   pair reads as one control (per Figma Default/Hover/Active).
+   `.is-active` is toggled from Coloris's own open/close events rather than
+   :focus / :focus-within — Coloris moves focus into its popup, which makes
+   the native focus state flicker and then drop. */
+.combined-input:hover:not(.is-active) .hex-input,
+.combined-input:hover:not(.is-active) .swatch {
+  border-color: var(--input-border-hover);
+}
+.combined-input:hover:not(.is-active) .hex-input {
+  background: var(--input-bg-hover);
+}
+.combined-input.is-active .hex-input,
+.combined-input.is-active .swatch {
+  border-color: var(--input-border-active);
+}
+.combined-input.is-active .hex-input {
+  background: var(--input-bg-active);
+}
+.hex-input:focus { outline: none; }
+/* Coloris (wrap:true) wraps each .hex-input in a .clr-field and injects
+   its own thumbnail button. Hide that thumbnail — the design uses its own
+   square .swatch — and make the wrapper layout-neutral so the hex input
+   sits in the flex row exactly as before. */
+.clr-field button { display: none !important; }
+.combined-input .clr-field { display: contents; }
+
+/* Custom range sliders: accent fill + handle over a light-blue track,
+   no border/contour. WebKit fill is painted via a JS gradient
+   (paintRangeFill); Firefox uses ::-moz-range-progress. */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--slider-track);
+  outline: none;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: var(--slider-handle); border: none; cursor: pointer;
+  margin-top: -6px;
+}
+input[type="range"]::-moz-range-thumb {
+  width: 16px; height: 16px; border-radius: 50%;
+  background: var(--slider-handle); border: none; cursor: pointer;
+}
+input[type="range"]::-moz-range-track {
+  height: 4px; border-radius: 2px; background: var(--slider-track); border: none;
+}
+input[type="range"]::-moz-range-progress {
+  height: 4px; border-radius: 2px; background: var(--slider-filled);
+}
+/* Track hover. No transition here: it would smear the JS-painted fill
+   gradient. WebKit sliders carry an inline fill gradient, so this shows
+   on the unpainted/Firefox track. */
+input[type="range"]:not(:disabled):hover { background: var(--slider-track-hover); }
+
+
+/* Action buttons */
+.action {
+  width: 100%;
+  padding: 12px 16px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  border-radius: var(--radius-button);
+  cursor: pointer;
+  margin-bottom: var(--card-buttons-margin);
+  border: 1px solid var(--btn-primary-bg);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.action:not(.secondary):not(:disabled):hover {
+  background: var(--btn-primary-bg-hover);
+}
+.action:not(.secondary):not(:disabled):active {
+  background: var(--btn-primary-bg-pressed);
+  color: var(--btn-primary-text-pressed);
+}
+.action.secondary {
+  background: #fff;
+  border: 1px solid var(--btn-secondary-border);
+  color: var(--btn-secondary-text);
+}
+.action.secondary:not(:disabled):hover {
+  color: var(--btn-secondary-text-hover);
+  border-color: var(--btn-secondary-border-hover);
+}
+.action.secondary:not(:disabled):active {
+  color: var(--btn-secondary-text-pressed);
+  border-color: var(--btn-secondary-border-pressed);
+}
+
+/* Upload error message */
+.error {
+  color: var(--error-text);
+  font-size: 12px;
+  margin-top: 8px;
+  line-height: 1.4;
+}
+
+/* Disabled state for any control */
+button:disabled,
+input:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Transparent text-input overlay sitting on top of the p5 canvas.
+   The text itself is invisible (p5 draws the glyphs); only the
+   caret is visible so the user can see where they're typing. */
+#text-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: var(--canvas-padding);
+  margin: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--caret-color, #070707);
+  font-family: 'UploadedFont', sans-serif;
+  /* font-size + line-height are set inline from TEXT_DEFAULTS on init,
+     then kept in sync by the size / line-height sliders. */
+  resize: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  z-index: 2;
+}
+#text-input::selection { background: var(--selection-bg, rgba(7, 7, 7, 0.12)); }
+
+/* Empty state: one centred block (caption + upload button + drop hint)
+   shown on the canvas while no font is loaded. Centred both axes.
+   The container is transparent to pointer/drag events so drag-and-drop
+   still reaches #canvas-host; only the button re-enables them. */
+#empty-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  z-index: 5;
+  pointer-events: none;
+  box-sizing: border-box;
+  padding: var(--canvas-padding);
+  text-align: center;
+}
+/* Empty Caption style: Inter 500 20/24. */
+#empty-caption {
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 24px;
+  color: var(--empty-text);
+  margin-bottom: var(--empty-state-margin);
+}
+#empty-state .font-picker {
+  width: 308px;
+  margin-bottom: var(--empty-state-margin-button);
+  pointer-events: auto;
+}
+/* Subcaption style: Inter 500 12/16. */
+#drop-hint {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--empty-text);
+}
+/* Subtle dashed hint while a font file is dragged over the canvas.
+   Applied from JS via classList in the drag handlers. */
+/*noinspection CssUnusedSymbol*/
+#canvas-host.drag-active {
+  outline: 2px dashed #bababa;
+  outline-offset: -12px;
+}
+
+/* ===== Font picker =====
+   One search field (Google Fonts) with the upload action tucked into its
+   right edge: icon-only at rest, expanding into an "Upload" pill on
+   hover / keyboard focus. The same element sits on the canvas overlay in
+   the empty state and moves to the top of the sidebar once a font loads. */
+.font-picker {
+  --font-inset: 16px;                /* left edge shared by every label in the picker */
+  --font-chip-height: 28px;          /* chips, the filter toggle and the collapsed chip row */
+  width: 100%;
+}
+/* Positioning context for the spinner, upload button and dropdown, so a
+   notice below the field can't shift them. */
+.font-field { position: relative; }
+.font-search {
+  display: block;
+  width: 100%;
+  height: 44px;
+  padding: 0 52px 0 var(--font-inset); /* right side clears the upload button */
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-input);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--input-text);
+  text-overflow: ellipsis;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.font-search::placeholder { color: var(--input-placeholder); font-weight: 400; opacity: 1; }
+.font-search:hover {
+  border-color: var(--input-border-hover);
+  background: var(--input-bg-hover);
+}
+.font-search:focus {
+  border-color: var(--input-border-active);
+  background: var(--input-bg-active);
+  outline: none;
+}
+.font-picker.has-error .font-search { border-color: var(--error-text); }
+
+/* Shown under the field when Google Fonts can't be reached. */
+.font-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--card-row-margin);
+  margin-top: var(--card-row-margin);
+  text-align: left;
+}
+/* Error state: heading, subcaption (the app's 12/16 caption style), then the button. */
+.font-error-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text-main);
+}
+.font-error-detail {
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--empty-text);
+}
+.font-notice .font-error-text { padding: 0 calc(var(--font-inset) + 1px); }   /* +1px: the field's border */
+.font-error { padding-top: 18px; padding-bottom: 18px; }
+.font-error .font-note-action { margin-top: 16px; }
+.font-notice[hidden] { display: none; }
+/* The .action button component, without its stacked-form bottom margin. */
+.font-notice-retry { margin: 0; }
+/* Circle / Diamond library failures: same heading + caption as .font-notice. */
+.mode-error[hidden] { display: none; }
+
+.font-upload {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  align-items: center;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-input);
+  background: transparent;
+  color: var(--text-main);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.font-upload svg { flex: 0 0 auto; width: 18px; height: 18px; }
+.font-upload-label {
+  max-width: 0;
+  margin-left: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  transition: max-width 0.16s ease, margin 0.16s ease, opacity 0.12s ease;
+}
+.font-upload:hover,
+.font-upload:focus-visible {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+}
+.font-upload:hover .font-upload-label,
+.font-upload:focus-visible .font-upload-label {
+  max-width: 60px;
+  margin: 0 3px 0 6px;
+  opacity: 1;
+}
+.font-upload:active {
+  background: var(--btn-primary-bg-pressed);
+  color: var(--btn-primary-text-pressed);
+}
+.font-upload:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Download-in-progress spinner, just left of the upload button. */
+.font-spinner {
+  display: none;
+  position: absolute;
+  top: 50%;
+  right: 48px;
+  width: 16px;
+  height: 16px;
+  margin-top: -8px;
+  border: 2px solid var(--input-border-active);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: font-spin 0.7s linear infinite;
+}
+.font-picker.is-loading .font-spinner { display: block; }
+.font-picker.is-loading .font-search { color: var(--text-main-disabled); }
+@keyframes font-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .font-spinner { animation-duration: 2.4s; }
+}
+
+/* Results dropdown: filter chips on top, scrolling listbox below. Every
+   label in it starts at --font-inset (+1px border), the same x as the
+   text typed in the field. */
+.font-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  overflow: hidden;
+  background: var(--dropdown-bg);
+  border: 1px solid var(--input-border-active);
+  border-radius: var(--radius-input);   /* same corners as the field above it */
+  box-shadow: 0 8px 24px var(--shadow-color);
+  text-align: left;                  /* #empty-state centres its text */
+}
+.font-dropdown[hidden] { display: none; }
+
+.font-filters {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 6px 8px var(--font-inset);   /* chevron hugs the right edge */
+  border-bottom: 1px solid var(--input-border);
+}
+/* Collapsed: just the first line of chips (selected ones are sorted to
+   the front, so active filters are always visible). Expanded: all of them. */
+.font-filter-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: var(--font-chip-height); /* JS sets the open height so it can animate */
+  overflow: hidden;
+  transition: max-height 0.18s ease;
+}
+.font-filters-toggle {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: var(--font-chip-height);
+  height: var(--font-chip-height);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-input);
+  background: transparent;
+  color: var(--text-main);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.font-filters-toggle:hover { background: var(--seg-default-bg-hover); }
+.font-filters-toggle svg { width: 16px; height: 16px; transition: transform 0.18s ease; }
+.font-filters.is-expanded .font-filters-toggle svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .font-filter-row, .font-filters-toggle svg { transition: none; }
+}
+.font-chip {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  height: var(--font-chip-height);
+  padding: 0 10px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-input);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-main);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.font-chip:hover { background: var(--seg-default-bg-hover); }
+.font-chip[aria-pressed="true"] {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+}
+
+.font-results {
+  max-height: min(340px, 55vh);
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+}
+.font-option {
+  margin: 0;
+  padding: 8px var(--font-inset);    /* the shared inset; highlight runs edge to edge */
+  border-radius: 0;
+  cursor: pointer;
+  color: var(--text-main);
+}
+.font-option[aria-selected="true"] { background: var(--dropdown-bg-hover); }
+.font-option-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.font-option-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 18px;
+  line-height: 24px;
+}
+.font-option-tags { display: flex; flex: 0 0 auto; gap: 8px; }
+.font-option-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--tag-text);
+}
+/* Scripts the family covers, left-aligned under its name. */
+.font-option-meta {
+  display: block;
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--empty-text);
+}
+.font-group-label,
+.font-empty {
+  padding: 8px var(--font-inset) 4px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--empty-text);
+  cursor: default;
+}
+.font-empty { padding-bottom: 8px; }
+/* Group headings ("Uploaded", "Popular", ...) stay pinned at the top of
+   the list while their group scrolls; the next heading pushes them off. */
+.font-group-label {
+  position: sticky;
+  top: -4px;                         /* cancels the list's 4px top padding, so rows can't show above it */
+  z-index: 1;
+  background: var(--dropdown-bg);
+}
+.font-note-action { margin: var(--card-buttons-margin) 0 0; }
+
+/* In the sidebar the picker sits above the colour inputs. */
+#upload-control .font-picker { margin-bottom: var(--card-row-margin); }
+
+/* Social links, now in the sidebar footer. */
+#social-icons {
+  display: flex;
+  flex-direction: row;
+  gap: var(--social-buttons-margin);
+}
+/* Knock-out badges: each SVG path is a filled disc with the logo cut out
+   of it (nonzero fill rule), so the PATH color is the disc color and the
+   cut-out reveals whatever is behind. The <a> wrapper must never paint a
+   background, or it would fill the hole. */
+#icon-behance,
+#icon-linkedin,
+#icon-telegram {
+  display: block;
+  background: none;
+}
+/* Disc color by state; the cut-out logo stays transparent throughout. */
+#icon-behance svg,
+#icon-linkedin svg,
+#icon-telegram svg {
+  display: block;
+  width: 40px;
+  height: 40px;
+  color: var(--social-bg);          /* disc dark at rest */
+  transition: color 0.12s ease;
+}
+#icon-behance:hover svg,
+#icon-linkedin:hover svg,
+#icon-telegram:hover svg { color: var(--social-bg-hover); }
+#icon-behance:active svg,
+#icon-linkedin:active svg,
+#icon-telegram:active svg { color: var(--social-bg-pressed); }
+
+/* Mobile block screen — shown only on narrow viewports */
+#mobile-block {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: #F5F5F5;
+  z-index: 9999;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (max-width: 768px) {
+  #mobile-block {
+    display: flex;
+  }
+}
+
+#mobile-logo {
+  position: absolute;
+  top: 40px;
+  left: 40px;
+  width: calc(100% - 80px);
+  height: auto;
+  display: block;
+}
+
+#mobile-block p {
+  text-align: center;
+  padding: 0 40px;
+  font-family: system-ui, sans-serif;
+  font-size: 16px;
+  color: #bababa;
+  line-height: 1.5;
+  margin: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+#mobile-social {
+  position: absolute;
+  bottom: 40px;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  gap: 10px;
+}
+
+/* Knock-out badges (mobile): same as desktop — color the path, never
+   paint the wrapper. */
+#mobile-icon-behance,
+#mobile-icon-linkedin,
+#mobile-icon-telegram {
+  display: block;
+  background: none;
+}
+#mobile-icon-behance svg,
+#mobile-icon-linkedin svg,
+#mobile-icon-telegram svg {
+  display: block;
+  width: 60px;
+  height: 60px;
+  color: var(--social-bg);
+  transition: color 0.12s ease;
+}
+#mobile-icon-behance:hover svg,
+#mobile-icon-linkedin:hover svg,
+#mobile-icon-telegram:hover svg { color: var(--social-bg-hover); }
+#mobile-icon-behance:active svg,
+#mobile-icon-linkedin:active svg,
+#mobile-icon-telegram:active svg { color: var(--social-bg-pressed); }
