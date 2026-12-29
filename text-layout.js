@@ -1,0 +1,209 @@
+// =============================================================
+// text-layout.js
+// Where the text goes on the canvas: line breaks, widths, and whether the text
+// fits. Same for every fill mode, so the textarea caret always matches.
+// =============================================================
+import { state, shared, getCanvasPadding } from './state.js';
+
+const textInput = document.getElementById('text-input');
+
+// Rendered width of `str` in canvas px at `size`, from the font's own
+// glyph metrics. Used for the per-line alignment offset (center/right),
+// so the offset matches the glyphs fontkit actually draws.
+export function widthPx(str, size) {
+  if (!str) return 0;
+  const upm = shared.fontInstance.unitsPerEm || shared.font.unitsPerEm;
+  return (shared.fontInstance.layout(str).advanceWidth * size) / upm;
+}
+
+// ---- Line breaking: the browser is the single source of truth ----
+//
+// The caret lives in the transparent #text-input textarea, which the
+// BROWSER wraps using the Unicode line-breaking rules: besides spaces
+// they allow breaks after '-', around '/', '\' and other punctuation,
+// and Chrome, Firefox and Safari apply them slightly differently. Any
+// wrapper re-implemented in JS (the old one broke only at spaces) breaks
+// lines at different places than the textarea, the remaining text shifts,
+// and the caret drifts away from the drawn glyphs.
+//
+// So instead of wrapping on its own, the canvas asks the browser where it
+// would break the text: a hidden mirror element is styled to wrap exactly
+// like the textarea, the text is put in it, and the visual lines are read
+// back from the layout. Canvas and caret then always agree on the lines,
+// in every browser, by construction.
+
+// Properties copied from the textarea's COMPUTED style, so future CSS
+// changes and the browser's own textarea defaults are picked up
+// automatically. font-size and font-variation-settings are deliberately
+// NOT copied — see layoutLinesAtSize().
+const MIRROR_COPIED_PROPS = [
+  'font-family', 'font-weight', 'font-style', 'font-stretch',
+  'font-kerning', 'font-feature-settings', 'font-variant',
+  'letter-spacing', 'word-spacing', 'text-transform', 'text-rendering',
+  'white-space', 'word-break', 'overflow-wrap', 'line-break', 'hyphens',
+  'tab-size',
+];
+
+// Fixed mirror line height, as a multiple of the font size. It never
+// affects where lines break; it only keeps line tops well apart.
+const MIRROR_LINE_HEIGHT = 1.5;
+
+// One mirror element + Text node, created on first use and reused.
+let lineMirror = null;
+
+let lineMirrorText = null;
+
+function getLineMirror() {
+  if (!lineMirror) {
+    lineMirror = document.createElement('div');
+    lineMirror.setAttribute('aria-hidden', 'true');
+    lineMirror.style.cssText =
+      'position: absolute; left: -99999px; top: 0; visibility: hidden;' +
+      ' pointer-events: none; padding: 0; border: 0; margin: 0;' +
+      ' box-sizing: content-box; height: auto;';
+    lineMirrorText = document.createTextNode('');
+    lineMirror.appendChild(lineMirrorText);
+    document.body.appendChild(lineMirror);
+  }
+  return lineMirror;
+}
+
+// Split `text` into visual lines at an EXPLICIT font size, exactly where
+// the textarea would break it (see above). Returns one string per visual
+// line; explicit '\n' starts a new paragraph (an empty one -> ''), and the
+// spaces hanging at a soft break are dropped so the canvas alignment
+// offsets match the textarea. Line height does NOT affect wrapping — only
+// the vertical block height, which callers compute separately.
+//
+// The font size comes from the `size` argument and the variation from
+// `state.axes` at call time (not from the textarea), because the fit
+// checks probe sizes / axis values the textarea doesn't have yet.
+function layoutLinesAtSize(text, size) {
+  const margin = getCanvasPadding();
+  const availW = shared.p5.width - 2 * margin;
+
+  const mirror = getLineMirror();
+  const cs = getComputedStyle(textInput);
+  for (const prop of MIRROR_COPIED_PROPS) {
+    mirror.style.setProperty(prop, cs.getPropertyValue(prop));
+  }
+  mirror.style.width = availW + 'px';
+  mirror.style.fontSize = size + 'px';
+  mirror.style.lineHeight = String(MIRROR_LINE_HEIGHT);
+  // Same format as applyVariationCSS().
+  mirror.style.fontVariationSettings = Object.entries(state.axes)
+    .map(([t, v]) => `"${t}" ${v}`).join(', ');
+
+  const range = document.createRange();
+  const halfLine = (size * MIRROR_LINE_HEIGHT) / 2;
+  const out = [];
+
+  for (const para of text.split('\n')) {
+    if (para.length === 0) { out.push(''); continue; }
+    lineMirrorText.data = para;
+
+    // UTF-16 start offset of every code point (plus the end), so a
+    // surrogate pair (emoji etc.) is always measured — and split — whole.
+    const starts = [];
+    for (let i = 0; i < para.length; ) {
+      starts.push(i);
+      const c = para.charCodeAt(i);
+      i += (c >= 0xd800 && c <= 0xdbff && i + 1 < para.length) ? 2 : 1;
+    }
+    const n = starts.length;
+    starts.push(para.length);
+
+    // Top of the line box holding code point k.
+    const topAt = (k) => {
+      range.setStart(lineMirrorText, starts[k]);
+      range.setEnd(lineMirrorText, starts[k + 1]);
+      const rects = range.getClientRects();
+      return rects.length ? rects[0].top : range.getBoundingClientRect().top;
+    };
+
+    // Line tops are non-decreasing with the index, so the end of each
+    // line is binary-searched: O(lines x log n) rect lookups.
+    let k = 0;
+    while (k < n) {
+      const top0 = topAt(k);
+      let lo = k, hi = n - 1;          // invariant: lo is on this line
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (Math.abs(topAt(mid) - top0) < halfLine) lo = mid;
+        else hi = mid - 1;
+      }
+      let line = para.slice(starts[k], starts[lo + 1]);
+      // Spaces at a soft break hang at the end of the line in pre-wrap;
+      // drop them (never on the paragraph's last line, never leading).
+      if (lo + 1 < n) line = line.replace(/ +$/, '');
+      out.push(line);
+      k = lo + 1;
+    }
+  }
+  lineMirrorText.data = '';
+  return out;
+}
+
+// Current-state wrapper: wraps at the current font size and reports the
+// line height + total block height for the current lineHeightPct.
+export function layoutLines(text) {
+  const lines = layoutLinesAtSize(text, state.fontSize);
+  const lineHeight = state.fontSize * (state.lineHeightPct / 100);
+  return { lines, lineHeight, height: lines.length * lineHeight };
+}
+
+// Does `textInput.value` fit vertically at the given size AND line
+// height? Wrapping depends on size only; line height scales the block
+// height. Same maxH (canvas height - 2*margin) as the typing overflow
+// rule, so both sliders stay consistent with typing behavior.
+export function textFits(size, lhPct) {
+  const margin = getCanvasPadding();
+  const lines = layoutLinesAtSize(textInput.value, size);
+  const blockH = lines.length * size * (lhPct / 100);
+  return blockH <= (shared.p5.height - 2 * margin);
+}
+
+// Does the whole text fit the canvas at `size`, in height AND width?
+// Lines wrap to the canvas width, so only a line holding a single
+// character (nothing left to break) can still be too wide.
+export function textFitsCanvas(size) {
+  if (!textFits(size, state.lineHeightPct)) return false;
+  const availW = shared.p5.width - 2 * getCanvasPadding();
+  return layoutLinesAtSize(textInput.value, size)
+    .every((line) => [...line].length > 1 || widthPx(line, size) <= availW);
+}
+
+// True if `text` fits vertically at the current font size + line
+// height. Wrapping depends on size only; line height scales the block
+// height. Same threshold (canvas height - 2*margin) as the slider clamps.
+export function fitsVertically(text) {
+  const margin = getCanvasPadding();
+  const lines = layoutLinesAtSize(text, state.fontSize);
+  const blockH = lines.length * state.fontSize * (state.lineHeightPct / 100);
+  return blockH <= (shared.p5.height - 2 * margin);
+}
+
+// Longest prefix of `text` that fits vertically, or '' if not even one
+// character does.
+//
+// Block height is non-decreasing in prefix length (adding characters can
+// only extend the last line or wrap a new one), so the fits/overflows
+// boundary is monotonic and can be BINARY-SEARCHED rather than scanned.
+// That matters because every probe is a full re-layout, and each layout
+// shapes every word with fontkit: a linear scan cost O(n) layouts over an
+// O(n) string, so pasting a few thousand characters froze the tab for
+// seconds. This costs O(log n) layouts for the same answer — the previous
+// word-then-character walk also converged on the longest fitting prefix,
+// just the slow way.
+export function truncateToFit(text) {
+  if (fitsVertically(text)) return text;
+
+  let lo = 0;                 // fits — or the '' fallback if nothing does
+  let hi = text.length - 1;   // the full string is known NOT to fit
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fitsVertically(text.slice(0, mid))) lo = mid;
+    else hi = mid - 1;
+  }
+  return text.slice(0, lo);
+}

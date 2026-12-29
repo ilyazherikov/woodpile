@@ -16,6 +16,17 @@ import {
 import {
   initFontPicker, fontPicker, setFontLabel, registerLocalFont, cancelPendingPick,
 } from './font-picker.js';
+import {
+  widthPx, layoutLines, textFits, textFitsCanvas, fitsVertically, truncateToFit,
+} from './text-layout.js';
+import { paintRangeFill, wireNumberInput, syncNumberDisabled } from './controls.js';
+import {
+  initAxes, buildAxisSliders, updateFontInstance, applyVariationCSS, resetAxesToDefaults,
+} from './axes.js';
+import {
+  loadFreeType, syncFreeTypeFace, disposeFreeTypeFace, getHintedGlyph,
+  freeTypeReady, freeTypeFailed, hasFreeTypeFace, freeTypeFaceFailed,
+} from './freetype.js';
 
 // fontkit (ESM, browser-ready): parses fonts, shapes text, and —
 // crucially — produces variation-applied glyph outlines. Vendored as a
@@ -292,183 +303,6 @@ function clipLineToPolygons(ox, oy, dx, dy, nx, ny, polys) {
   return merged;
 }
 
-// =========================================================
-// Text layout
-// =========================================================
-
-// Rendered width of `str` in canvas px at `size`, from the font's own
-// glyph metrics. Used for the per-line alignment offset (center/right),
-// so the offset matches the glyphs fontkit actually draws.
-function widthPx(str, size) {
-  if (!str) return 0;
-  const upm = shared.fontInstance.unitsPerEm || shared.font.unitsPerEm;
-  return (shared.fontInstance.layout(str).advanceWidth * size) / upm;
-}
-
-// ---- Line breaking: the browser is the single source of truth ----
-//
-// The caret lives in the transparent #text-input textarea, which the
-// BROWSER wraps using the Unicode line-breaking rules: besides spaces
-// they allow breaks after '-', around '/', '\' and other punctuation,
-// and Chrome, Firefox and Safari apply them slightly differently. Any
-// wrapper re-implemented in JS (the old one broke only at spaces) breaks
-// lines at different places than the textarea, the remaining text shifts,
-// and the caret drifts away from the drawn glyphs.
-//
-// So instead of wrapping on its own, the canvas asks the browser where it
-// would break the text: a hidden mirror element is styled to wrap exactly
-// like the textarea, the text is put in it, and the visual lines are read
-// back from the layout. Canvas and caret then always agree on the lines,
-// in every browser, by construction.
-
-// Properties copied from the textarea's COMPUTED style, so future CSS
-// changes and the browser's own textarea defaults are picked up
-// automatically. font-size and font-variation-settings are deliberately
-// NOT copied — see layoutLinesAtSize().
-const MIRROR_COPIED_PROPS = [
-  'font-family', 'font-weight', 'font-style', 'font-stretch',
-  'font-kerning', 'font-feature-settings', 'font-variant',
-  'letter-spacing', 'word-spacing', 'text-transform', 'text-rendering',
-  'white-space', 'word-break', 'overflow-wrap', 'line-break', 'hyphens',
-  'tab-size',
-];
-// Fixed mirror line height, as a multiple of the font size. It never
-// affects where lines break; it only keeps line tops well apart.
-const MIRROR_LINE_HEIGHT = 1.5;
-
-// One mirror element + Text node, created on first use and reused.
-let lineMirror = null;
-let lineMirrorText = null;
-function getLineMirror() {
-  if (!lineMirror) {
-    lineMirror = document.createElement('div');
-    lineMirror.setAttribute('aria-hidden', 'true');
-    lineMirror.style.cssText =
-      'position: absolute; left: -99999px; top: 0; visibility: hidden;' +
-      ' pointer-events: none; padding: 0; border: 0; margin: 0;' +
-      ' box-sizing: content-box; height: auto;';
-    lineMirrorText = document.createTextNode('');
-    lineMirror.appendChild(lineMirrorText);
-    document.body.appendChild(lineMirror);
-  }
-  return lineMirror;
-}
-
-// Split `text` into visual lines at an EXPLICIT font size, exactly where
-// the textarea would break it (see above). Returns one string per visual
-// line; explicit '\n' starts a new paragraph (an empty one -> ''), and the
-// spaces hanging at a soft break are dropped so the canvas alignment
-// offsets match the textarea. Line height does NOT affect wrapping — only
-// the vertical block height, which callers compute separately.
-//
-// The font size comes from the `size` argument and the variation from
-// `state.axes` at call time (not from the textarea), because the fit
-// checks probe sizes / axis values the textarea doesn't have yet.
-function layoutLinesAtSize(text, size) {
-  const margin = getCanvasPadding();
-  const availW = shared.p5.width - 2 * margin;
-
-  const mirror = getLineMirror();
-  const cs = getComputedStyle(textInput);
-  for (const prop of MIRROR_COPIED_PROPS) {
-    mirror.style.setProperty(prop, cs.getPropertyValue(prop));
-  }
-  mirror.style.width = availW + 'px';
-  mirror.style.fontSize = size + 'px';
-  mirror.style.lineHeight = String(MIRROR_LINE_HEIGHT);
-  // Same format as applyVariationCSS().
-  mirror.style.fontVariationSettings = Object.entries(state.axes)
-    .map(([t, v]) => `"${t}" ${v}`).join(', ');
-
-  const range = document.createRange();
-  const halfLine = (size * MIRROR_LINE_HEIGHT) / 2;
-  const out = [];
-
-  for (const para of text.split('\n')) {
-    if (para.length === 0) { out.push(''); continue; }
-    lineMirrorText.data = para;
-
-    // UTF-16 start offset of every code point (plus the end), so a
-    // surrogate pair (emoji etc.) is always measured — and split — whole.
-    const starts = [];
-    for (let i = 0; i < para.length; ) {
-      starts.push(i);
-      const c = para.charCodeAt(i);
-      i += (c >= 0xd800 && c <= 0xdbff && i + 1 < para.length) ? 2 : 1;
-    }
-    const n = starts.length;
-    starts.push(para.length);
-
-    // Top of the line box holding code point k.
-    const topAt = (k) => {
-      range.setStart(lineMirrorText, starts[k]);
-      range.setEnd(lineMirrorText, starts[k + 1]);
-      const rects = range.getClientRects();
-      return rects.length ? rects[0].top : range.getBoundingClientRect().top;
-    };
-
-    // Line tops are non-decreasing with the index, so the end of each
-    // line is binary-searched: O(lines x log n) rect lookups.
-    let k = 0;
-    while (k < n) {
-      const top0 = topAt(k);
-      let lo = k, hi = n - 1;          // invariant: lo is on this line
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        if (Math.abs(topAt(mid) - top0) < halfLine) lo = mid;
-        else hi = mid - 1;
-      }
-      let line = para.slice(starts[k], starts[lo + 1]);
-      // Spaces at a soft break hang at the end of the line in pre-wrap;
-      // drop them (never on the paragraph's last line, never leading).
-      if (lo + 1 < n) line = line.replace(/ +$/, '');
-      out.push(line);
-      k = lo + 1;
-    }
-  }
-  lineMirrorText.data = '';
-  return out;
-}
-
-// Current-state wrapper: wraps at the current font size and reports the
-// line height + total block height for the current lineHeightPct.
-function layoutLines(text) {
-  const lines = layoutLinesAtSize(text, state.fontSize);
-  const lineHeight = state.fontSize * (state.lineHeightPct / 100);
-  return { lines, lineHeight, height: lines.length * lineHeight };
-}
-
-// Does `textInput.value` fit vertically at the given size AND line
-// height? Wrapping depends on size only; line height scales the block
-// height. Same maxH (canvas height - 2*margin) as the typing overflow
-// rule, so both sliders stay consistent with typing behavior.
-function textFits(size, lhPct) {
-  const margin = getCanvasPadding();
-  const lines = layoutLinesAtSize(textInput.value, size);
-  const blockH = lines.length * size * (lhPct / 100);
-  return blockH <= (shared.p5.height - 2 * margin);
-}
-
-// True if `text` fits vertically at the current font size + line
-// height. Wrapping depends on size only; line height scales the block
-// height. Same threshold (canvas height - 2*margin) as the slider clamps.
-function fitsVertically(text) {
-  const margin = getCanvasPadding();
-  const lines = layoutLinesAtSize(text, state.fontSize);
-  const blockH = lines.length * state.fontSize * (state.lineHeightPct / 100);
-  return blockH <= (shared.p5.height - 2 * margin);
-}
-
-// Does the whole text fit the canvas at `size`, in height AND width?
-// Lines wrap to the canvas width, so only a line holding a single
-// character (nothing left to break) can still be too wide.
-function textFitsCanvas(size) {
-  if (!textFits(size, state.lineHeightPct)) return false;
-  const availW = shared.p5.width - 2 * getCanvasPadding();
-  return layoutLinesAtSize(textInput.value, size)
-    .every((line) => [...line].length > 1 || widthPx(line, size) <= availW);
-}
-
 // The canvas may have become smaller: keep the text whole and, if it no
 // longer fits, lower the font size to the largest one that does. Never
 // grows the size and never edits the text. May go below the slider's
@@ -490,31 +324,6 @@ function shrinkFontToFit() {
   state.fontSize = best;
   syncFontSizeMin();
   syncFontSizeUI();
-}
-
-// Longest prefix of `text` that fits vertically, or '' if not even one
-// character does.
-//
-// Block height is non-decreasing in prefix length (adding characters can
-// only extend the last line or wrap a new one), so the fits/overflows
-// boundary is monotonic and can be BINARY-SEARCHED rather than scanned.
-// That matters because every probe is a full re-layout, and each layout
-// shapes every word with fontkit: a linear scan cost O(n) layouts over an
-// O(n) string, so pasting a few thousand characters froze the tab for
-// seconds. This costs O(log n) layouts for the same answer — the previous
-// word-then-character walk also converged on the longest fitting prefix,
-// just the slow way.
-function truncateToFit(text) {
-  if (fitsVertically(text)) return text;
-
-  let lo = 0;                 // fits — or the '' fallback if nothing does
-  let hi = text.length - 1;   // the full string is known NOT to fit
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (fitsVertically(text.slice(0, mid))) lo = mid;
-    else hi = mid - 1;
-  }
-  return text.slice(0, lo);
 }
 
 // =========================================================
@@ -569,7 +378,7 @@ function circleCacheKey() {
   return JSON.stringify([
     textInput.value, state.fontSize, state.lineHeightPct, state.align,
     state.diameter, state.circleGap, shared.p5.width, shared.p5.height,
-    circlePpem(), !!ftFace,
+    circlePpem(), hasFreeTypeFace(),
   ]);
 }
 
@@ -591,7 +400,7 @@ function buildPattern() {
   // textarea caret matches.
   const circle = state.mode === 'circle';
   const diamond = state.mode === 'diamond';
-  if (circle && !ftFace) return; // FreeType loading (or failed): empty canvas
+  if (circle && !hasFreeTypeFace()) return; // FreeType loading (or failed): empty canvas
   const step = state.diameter + state.circleGap;
 
   const margin = getCanvasPadding();
@@ -1352,17 +1161,6 @@ function setColorControlsEnabled(en) {
 }
 
 // ---- Range slider fill --------------------------------------
-// WebKit has no ::progress pseudo, so paint the filled portion with a
-// gradient. (Firefox uses ::-moz-range-progress; the gradient is
-// harmless there.) Call after any value change, user or programmatic.
-function paintRangeFill(el) {
-  const min = parseFloat(el.min) || 0;
-  const max = parseFloat(el.max) || 100;
-  const pct = ((parseFloat(el.value) - min) / (max - min)) * 100;
-  el.style.background =
-    `linear-gradient(to right, var(--slider-filled) 0%, var(--slider-filled) ${pct}%,` +
-    ` var(--slider-track) ${pct}%, var(--slider-track) 100%)`;
-}
 
 // Every static range slider paints itself on input; axis sliders wire
 // this up as they're created. Initial paint happens on load below.
@@ -1370,60 +1168,6 @@ document.querySelectorAll('input[type="range"]').forEach((el) => {
   el.addEventListener('input', (e) => paintRangeFill(e.target));
   paintRangeFill(el);
 });
-
-// ---- Editable number field paired with each slider ----------
-// Each slider has a companion <input type="number"> showing/editing its
-// value. The SLIDER stays the single source of truth for bounds: min,
-// max and step are read from the slider element, so editing those in the
-// HTML updates both. Committing the number (blur / Enter) clamps + snaps,
-// writes the slider, and dispatches the slider's own 'input' event so ALL
-// existing logic runs (rebuild, overflow clamps, fill repaint, physics).
-// The slider handler then formats the final (possibly further-clamped)
-// value back into the number field.
-const numberPairs = [];
-function wireNumberInput(numEl, sliderEl) {
-  numberPairs.push({ num: numEl, slider: sliderEl });
-  const commit = () => {
-    const min = parseFloat(sliderEl.min);
-    const max = parseFloat(sliderEl.max);
-    const step = parseFloat(sliderEl.step) || 1;
-    const raw = parseFloat(numEl.value);
-    // Reject non-numeric input: revert to the slider's current value.
-    if (Number.isNaN(raw)) { numEl.value = sliderEl.value; return; }
-    let v = Math.min(max, Math.max(min, raw));           // clamp
-    v = min + Math.round((v - min) / step) * step;       // snap to step
-    const decimals = (String(step).split('.')[1] || '').length;
-    v = Number(v.toFixed(decimals));                     // kill FP fuzz
-    sliderEl.value = String(v);
-    paintRangeFill(sliderEl);
-    // The slider's input handler writes the final value back into numEl.
-    sliderEl.dispatchEvent(new Event('input', { bubbles: true }));
-  };
-  numEl.addEventListener('blur', commit);
-  numEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); numEl.blur(); return; }
-
-    // Arrow keys bump the value; Shift makes it a 10x jump (Figma/Adobe).
-    // We handle it ourselves (not the native ±step) so it routes through
-    // commit() — same clamp/snap/sync/rebuild path as typing then blur.
-    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      const step = parseFloat(sliderEl.step) || 1;
-      const dir = e.key === 'ArrowUp' ? 1 : -1;
-      const delta = (e.shiftKey ? step * 10 : step) * dir;
-
-      e.preventDefault();
-      const current = parseFloat(numEl.value);
-      const base = Number.isNaN(current) ? parseFloat(sliderEl.value) : current;
-      numEl.value = String(base + delta);
-      commit();
-    }
-  });
-}
-
-// Keep each number field's disabled state in lockstep with its slider.
-function syncNumberDisabled() {
-  numberPairs.forEach(({ num, slider }) => { num.disabled = slider.disabled; });
-}
 
 // Wire the static (non-axis) number fields. Axis fields are wired as
 // they're built in buildAxisSliders().
@@ -1544,6 +1288,7 @@ async function loadFontFile(file, { label } = {}) {
 }
 
 initFontPicker({ loadFontFile });
+initAxes({ rebuildPattern });
 
 fontInput.addEventListener('change', async (e) => {
   cancelPendingPick();
@@ -1602,202 +1347,14 @@ function injectFontFace(file) {
     `@font-face { font-family: 'UploadedFont'; src: url('${fontFaceUrl}'); }`;
 }
 
-// =========================================================
-// Variable-font axis sliders
-// =========================================================
-
-// Slider step for an axis: fine steps for narrow ranges. Shared by the
-// slider markup and clampAxis() so the clamp probes the same grid.
-function axisStep(ax) {
-  return (ax.max - ax.min) < 10 ? 0.1 : 1;
-}
-
-// Would the text still fit vertically with axis `tag` at `value`?
-// Probes by temporarily applying the value to state + fontInstance
-// (textFits measures with the current instance), and always restores
-// both before returning.
-function axisFits(tag, value) {
-  const prev = state.axes[tag];
-  state.axes[tag] = value;
-  try {
-    updateFontInstance();
-    return textFits(state.fontSize, state.lineHeightPct);
-  } finally {
-    state.axes[tag] = prev;
-    updateFontInstance();
-  }
-}
-
-// Same rule as the size / line-height clamps: moving an axis must never
-// push text off the canvas. Returns `requested` if it fits; otherwise
-// the fitting value on the slider's step grid closest to `requested`,
-// binary-searched from the current value (known to fit) towards it.
-// `best` only moves on a fitting probe, so the result always fits even
-// for a non-monotonic axis. Moves that fit (e.g. narrower) pass as-is.
-function clampAxis(tag, requested) {
-  const current = state.axes[tag];
-  if (requested === current || axisFits(tag, requested)) return requested;
-
-  const ax = shared.font.variationAxes[tag];
-  const step = axisStep(ax);
-  const decimals = step < 1 ? 1 : 0;
-  const eps = 1e-9;
-  const dir = requested > current ? 1 : -1;
-  // Grid points strictly between current and requested, as indices j
-  // of min + j*step, walked from the current side.
-  const posCur = (current - ax.min) / step;
-  const posReq = (requested - ax.min) / step;
-  const jStart = dir > 0 ? Math.floor(posCur + eps) + 1 : Math.ceil(posCur - eps) - 1;
-  const jEnd = dir > 0 ? Math.ceil(posReq - eps) - 1 : Math.floor(posReq + eps) + 1;
-  const count = (jEnd - jStart) * dir + 1;
-  const valueAt = (i) => Number((ax.min + (jStart + dir * i) * step).toFixed(decimals));
-
-  let lo = 0, hi = count - 1, best = current;
-  while (lo <= hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    const v = valueAt(mid);
-    if (axisFits(tag, v)) { best = v; lo = mid + 1; }
-    else { hi = mid - 1; }
-  }
-  return best;
-}
-
-function buildAxisSliders(f) {
-  axesContainer.innerHTML = '';
-  state.axes = {};
-  // Drop stale axis number-field pairs from a previous font so
-  // syncNumberDisabled() doesn't accumulate detached nodes.
-  for (let i = numberPairs.length - 1; i >= 0; i--) {
-    if (numberPairs[i].slider.classList.contains('axis-input')) {
-      numberPairs.splice(i, 1);
-    }
-  }
-
-  const axes = f.variationAxes;
-  if (!axes || !Object.keys(axes).length) return;
-
-  for (const [tag, ax] of Object.entries(axes)) {
-    const label = ax.name || tag;
-    const min = ax.min;
-    const max = ax.max;
-    const def = ax.default;
-    const step = axisStep(ax);
-    state.axes[tag] = def;
-
-    const div = document.createElement('div');
-    div.className = 'control';
-
-    // Build the field row with DOM APIs only: the axis name and tag come
-    // from the uploaded font file (untrusted), so they must never be
-    // parsed as HTML.
-    const row = document.createElement('div');
-    row.className = 'field-row';
-    const labelWrap = document.createElement('div');
-    labelWrap.className = 'label-wrap';
-    const lab = document.createElement('label');
-    lab.textContent = label;
-    lab.setAttribute('for', `axis-${tag}`);
-    labelWrap.appendChild(lab); // axes are unitless: no unit span
-    const numEl = document.createElement('input');
-    numEl.type = 'number';
-    numEl.className = 'num-input';
-    numEl.id = `axis-${tag}-val`;
-    numEl.min = min; numEl.max = max; numEl.step = step; numEl.value = def;
-    numEl.setAttribute('aria-label', `${label} value`);
-    row.appendChild(labelWrap);
-    row.appendChild(numEl);
-
-    const input = document.createElement('input');
-    input.type = 'range';
-    input.min = min; input.max = max; input.step = step; input.value = def;
-    input.className = 'axis-input';
-    input.id = `axis-${tag}`;
-    input.dataset.tag = tag;
-
-    div.appendChild(row);
-    div.appendChild(input);
-    axesContainer.appendChild(div);
-    paintRangeFill(input); // initial accent fill for the new slider
-
-    input.addEventListener('input', () => {
-      // Clamp first so a widening move stops at the last value that
-      // still fits; the slider and number field snap back visibly.
-      const v = clampAxis(tag, Number(input.value));
-      state.axes[tag] = v;
-      input.value = v;
-      numEl.value = v;
-      paintRangeFill(input);
-      updateFontInstance();
-      applyVariationCSS();
-      rebuildPattern();
-    });
-
-    wireNumberInput(numEl, input); // editable axis value field
-  }
-}
-
-// Recompute the variation-applied font instance from state.axes.
-// Static fonts (no axes) just use the base font.
-function updateFontInstance() {
-  if (!shared.font) { shared.fontInstance = null; return; }
-  const hasAxes = shared.font.variationAxes && Object.keys(shared.font.variationAxes).length;
-  shared.fontInstance = hasAxes ? shared.font.getVariation(state.axes) : shared.font;
-  applyFreeTypeAxes(); // keep the FreeType face on the same instance
-}
-
-// =========================================================
-// FreeType (hinted 1-bit glyph bitmaps for Circle mode)
-// =========================================================
-// Vendored @zkl2333/freetype-wasm@2.14.3 (FreeType 2.14.3; see
-// vendor/LICENSES.md). Loaded lazily — the module (~360 KB gzip WASM) is
-// only fetched the first time Circle mode is used, never in Line mode.
-// One module instance per session; one face per loaded font, built from
-// the font file's bytes. Line breaking, alignment and word positions stay
-// with fontkit; FreeType supplies each glyph's bitmap (autohinted, mono)
-// and its hinted advance / side-bearing deltas for spacing inside a word
-// (getHintedGlyph, addLineHintedCells).
-let ftPromise = null;        // Promise<FreeType>: module init, started once
-let ft = null;               // FreeType instance once initialised
-let FT = null;               // FreeType constants (load flags, render modes)
-let ftSetVar = null;         // cwrap'd FT_Set_Var_Design_Coordinates
-let ftFace = null;           // face for ftFaceBytes
-let ftFaceBytes = null;      // the fontBytes ftFace was built from
-let ftAxesKey = '';          // axis values currently applied to ftFace
-let ftPpem = 0;              // pixel size currently set on ftFace
-const ftGlyphCache = new Map(); // `${glyphId}|${ppem}|${axesKey}` -> bitmap
-let ftInitFailed = false;    // init failed: Circle mode shows an error, no dots
-
-function loadFreeType() {
-  if (!ftPromise) {
-    ftPromise = (async () => {
-      const t0 = performance.now();
-      const mod = await import('./vendor/freetype/index.mjs');
-      const inst = await mod.default(); // fetches freetype.wasm next to the module
-      FT = mod.FT;
-      ftSetVar = inst.module.cwrap('FT_Set_Var_Design_Coordinates', 'number', ['number', 'number', 'number']);
-      ft = inst;
-      if (DEBUG_GRID) console.log(`[FreeType] init ${(performance.now() - t0).toFixed(1)} ms (FreeType ${inst.version().join('.')})`);
-      return inst;
-    })();
-    // A failed init leaves Circle mode empty with an error notice
-    // (updateCircleError); Line mode doesn't use FreeType at all.
-    ftPromise.catch((err) => {
-      ftInitFailed = true;
-      console.error('[FreeType] init failed', err);
-    });
-  }
-  return ftPromise;
-}
-
 // Circle-mode error notice: FreeType failed to init, or couldn't open
 // the current font. The notice is a circle-only control, so applyModeUI
 // hides it in Line mode.
 function updateCircleError() {
-  const faceFailed = !!(ft && shared.fontBytes && ftFaceBytes === shared.fontBytes && !ftFace);
-  const failed = ftInitFailed || faceFailed;
+  const failed = freeTypeFailed() || freeTypeFaceFailed();
   circleError.hidden = !failed;
   if (failed) {
-    circleErrorDetail.textContent = ftInitFailed
+    circleErrorDetail.textContent = freeTypeFailed()
       ? 'The dot renderer didn’t start. Reload the page to try again. Line mode still works.'
       : 'The dot renderer can’t open this font. Try another font, or use Line mode.';
   }
@@ -1810,8 +1367,8 @@ function updateCircleError() {
 function ensureFreeType() {
   // After a failed init, don't retry (the rejection handler's rebuild
   // would call this again and loop).
-  if (ftInitFailed || state.mode !== 'circle' || !shared.fontBytes) return;
-  if (ft) { syncFreeTypeFace(); return; }
+  if (freeTypeFailed() || state.mode !== 'circle' || !shared.fontBytes) return;
+  if (freeTypeReady()) { syncFreeTypeFace(); return; }
   loadFreeType().then(() => {
     // The font or mode may have changed while the module loaded.
     if (state.mode !== 'circle' || !shared.fontBytes) return;
@@ -1820,137 +1377,11 @@ function ensureFreeType() {
   }, () => { if (state.mode === 'circle') rebuildPattern(); });
 }
 
-// Build the face for fontBytes if it isn't the current one.
-function syncFreeTypeFace() {
-  if (!ft || ftFaceBytes === shared.fontBytes) return;
-  disposeFreeTypeFace();
-  try {
-    ftFace = ft.newFace(shared.fontBytes);
-    ftFaceBytes = shared.fontBytes;
-  } catch (err) {
-    console.error('[FreeType] face creation failed', err);
-    ftFace = null;
-    ftFaceBytes = shared.fontBytes; // don't retry the same bytes on every call
-    return;
-  }
-  applyFreeTypeAxes();
-}
-
-function disposeFreeTypeFace() {
-  if (ftFace) ftFace.destroy();
-  ftFace = null;
-  ftFaceBytes = null;
-  ftAxesKey = '';
-  ftPpem = 0;
-  ftGlyphCache.clear();
-}
-
 // Called once per committed font: free the old face now; build the new
 // one right away only if we're already in Circle mode.
 function freetypeFontChanged() {
   disposeFreeTypeFace();
   ensureFreeType();
-}
-
-// Apply state.axes to the face (FT_Set_Var_Design_Coordinates, axes in
-// fvar order = fontkit's variationAxes key order; 16.16 fixed point).
-function applyFreeTypeAxes() {
-  if (!ftFace || ftFaceBytes !== shared.fontBytes || !shared.font) return;
-  const axes = shared.font.variationAxes ? Object.entries(shared.font.variationAxes) : [];
-  if (!axes.length) return;
-  const values = axes.map(([tag, ax]) => state.axes[tag] ?? ax.default);
-  const key = values.join(',');
-  if (key === ftAxesKey) return;
-  const m = ft.module;
-  const p = m._malloc(4 * values.length);
-  values.forEach((v, i) => m.setValue(p + 4 * i, Math.round(v * 65536), 'i32'));
-  const err = ftSetVar(ftFace.ptr, values.length, p);
-  m._free(p);
-  if (err) console.error('[FreeType] FT_Set_Var_Design_Coordinates error', err);
-  ftAxesKey = key;
-  ftPpem = 0; // re-set the size so the instance's CVT/prep apply
-  ftGlyphCache.clear();
-}
-
-// Hinted 1-bit bitmap of one glyph (fontkit glyph id) at `ppem`, rendered
-// with FreeType's autohinter: LOAD_TARGET_MONO | LOAD_FORCE_AUTOHINT,
-// RENDER_MODE_MONO. Returns null until FreeType + face are ready.
-//   bits:  packed rows, MSB first, `pitch` bytes per row (top row first);
-//          pixel (x, y) is set iff bits[y * pitch + (x >> 3)] & (0x80 >> (x & 7))
-//   width, rows: bitmap size in pixels (FreeType gives empty glyphs,
-//          e.g. space, a blank 1x1 bitmap)
-//   left:  bitmap_left — x of column 0 relative to the glyph origin
-//   top:   bitmap_top  — rows above the baseline of row 0 (y up)
-//   advance: hinted advance width in whole pixels (round(advance.x / 64))
-//   lsbDelta, rsbDelta: the autohinter's side-bearing shifts (26.6), for
-//          FreeType's usual inter-glyph correction (see addLineHintedCells)
-function getHintedGlyph(glyphId, ppem) {
-  if (!ftFace) return null;
-  ppem = Math.max(1, Math.round(ppem));
-  const key = `${glyphId}|${ppem}|${ftAxesKey}`;
-  const hit = ftGlyphCache.get(key);
-  if (hit) return hit;
-  if (ppem !== ftPpem) { ftFace.setPixelSize(ppem); ftPpem = ppem; }
-  let res;
-  try {
-    const g = ftFace.loadGlyph({
-      index: glyphId,
-      flags: FT.LOAD_TARGET_MONO | FT.LOAD_FORCE_AUTOHINT,
-      renderMode: FT.RENDER_MODE_MONO,
-    });
-    // lsb_delta / rsb_delta aren't exposed by the wrapper: read them from
-    // the glyph slot. Offsets 144 / 148 in the wasm32 FT_GlyphSlotRec
-    // (FreeType 2.14.3; verified against sizeof 160 from offsets.mjs).
-    // Re-check both offsets whenever vendor/freetype is updated: the
-    // sizeof guard below doesn't catch fields moving within the struct.
-    let lsbDelta = 0, rsbDelta = 0;
-    if (ft.offsets.FT_GlyphSlotRec.sizeof === 160) {
-      const m = ft.module;
-      const slot = m.getValue(ftFace.ptr + ft.offsets.FT_FaceRec.glyph, 'i32');
-      lsbDelta = m.getValue(slot + 144, 'i32');
-      rsbDelta = m.getValue(slot + 148, 'i32');
-    }
-    // Mono bitmaps from FreeType's renderer flow downward (pitch > 0).
-    res = {
-      bits: g.buffer, pitch: Math.abs(g.pitch), width: g.width, rows: g.rows,
-      left: g.bitmapLeft, top: g.bitmapTop,
-      advance: Math.round(g.advance.x / 64), lsbDelta, rsbDelta,
-    };
-  } catch (err) {
-    console.warn('[FreeType] glyph', glyphId, err);
-    res = null;
-  }
-  ftGlyphCache.set(key, res);
-  return res;
-}
-
-// Mirror the axis values onto the textarea overlay via CSS so the
-// caret tracks the variation; the canvas glyphs are reshaped for
-// real by fontkit's getVariation().
-function applyVariationCSS() {
-  const parts = Object.entries(state.axes).map(([t, v]) => `"${t}" ${v}`);
-  textInput.style.fontVariationSettings = parts.join(', ');
-}
-
-// Reset every variable-font axis slider (and its number field) towards
-// the font's default, then rebuild the variation instance + caret CSS.
-// Each default goes through clampAxis(), one axis at a time (each clamp
-// sees the axes already reset), so a reset never pushes text off the
-// canvas: an axis whose default doesn't fit stops at the closest value
-// that does — the same way Reset treats font size and line height.
-// No-op for static fonts.
-function resetAxesToDefaults() {
-  if (!shared.font || !shared.font.variationAxes) return;
-  for (const [tag, ax] of Object.entries(shared.font.variationAxes)) {
-    const v = clampAxis(tag, ax.default);
-    state.axes[tag] = v;
-    const slider = document.getElementById(`axis-${tag}`);
-    const numEl = document.getElementById(`axis-${tag}-val`);
-    if (slider) { slider.value = v; paintRangeFill(slider); }
-    if (numEl) numEl.value = v;
-  }
-  updateFontInstance();
-  applyVariationCSS();
 }
 
 // Line-mode shape params (thickness, gap, angle) + their sliders/number
