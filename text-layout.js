@@ -146,7 +146,7 @@ function layoutLinesAtSize(text, size) {
 
 // Current-state wrapper: wraps at the current font size and reports the
 // line height + total block height for the current lineHeightPct.
-export function layoutLines(text) {
+function layoutLines(text) {
   const lines = layoutLinesAtSize(text, state.fontSize);
   const lineHeight = state.fontSize * (state.lineHeightPct / 100);
   return { lines, lineHeight, height: lines.length * lineHeight };
@@ -206,4 +206,62 @@ export function truncateToFit(text) {
     else hi = mid - 1;
   }
   return text.slice(0, lo);
+}
+
+// Every non-empty line of the text, placed on the canvas at the current size
+// and alignment: { scale, lines: [{ text, originX, baselineY }] }, where
+// scale is font units -> px.
+export function placeLines() {
+  const margin = getCanvasPadding();
+  const { lines, lineHeight } = layoutLines(textInput.value);
+  const upm = shared.fontInstance.unitsPerEm || shared.font.unitsPerEm;
+  const scale = state.fontSize / upm;
+  const firstBaseline = margin + shared.fontInstance.ascent * scale;
+
+  // Each line's X origin is offset by its rendered width vs the available
+  // width so the block aligns left / center / right. widthPx() measures
+  // the same glyphs that are drawn, so the end of a right-aligned line
+  // lands exactly on the right margin.
+  const availW = shared.p5.width - 2 * margin;
+  const placed = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i]) continue;
+    const lineW = widthPx(lines[i], state.fontSize);
+    let originX = margin; // left (default)
+    if (state.align === 'center') originX = margin + (availW - lineW) / 2;
+    else if (state.align === 'right') originX = margin + (availW - lineW);
+    if (originX < margin) originX = margin; // never offset left of the margin
+    placed.push({ text: lines[i], originX, baselineY: firstBaseline + i * lineHeight });
+  }
+  return { scale, lines: placed };
+}
+
+// Call addGlyph(path, tf, id) for every glyph of the text that has an outline.
+export function eachGlyphOutline(addGlyph) {
+  const { scale, lines } = placeLines();
+  for (const { text, originX, baselineY } of lines) {
+    addLineOutlines(text, originX, baselineY, scale, addGlyph);
+  }
+}
+
+// Shape one line with fontkit and call addGlyph(path, tf, id) for every glyph
+// that has an outline. Glyph paths are in font units, y-up; `tf` maps
+// them to canvas px (scale by `scale`, flip y about the baseline).
+function addLineOutlines(text, originX, baselineY, scale, addGlyph) {
+  const run = shared.fontInstance.layout(text);
+  let penX = 0;
+  for (let i = 0; i < run.glyphs.length; i++) {
+    const glyph = run.glyphs[i];
+    const pos = run.positions[i];
+    const gx = penX + pos.xOffset;
+    const gy = pos.yOffset;
+    const tf = (x, y) => ({
+      x: originX + (gx + x) * scale,
+      y: baselineY - (gy + y) * scale,
+    });
+    if (glyph.path && glyph.path.commands.length) {
+      addGlyph(glyph.path, tf, glyph.id);
+    }
+    penX += pos.xAdvance;
+  }
 }

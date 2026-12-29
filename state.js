@@ -30,23 +30,13 @@ export function getCanvasPadding() {
   return parseFloat(v) || 48; // fallback if unset
 }
 
-// Every setting the user can change.
+// The settings shared by every fill mode. Each mode keeps its own shape
+// settings in its `params` (see modes/index.js).
 export const state = {
   fontSize: TEXT_DEFAULTS.fontSize,
   lineHeightPct: TEXT_DEFAULTS.lineHeightPct, // % of font size
-  // Shape params (null here) are seeded from their sliders' defaultValue.
-  thickness: null,   // line thickness px
-  gap: null,         // line gap px
-  angle: null,       // pattern rotation in degrees (0 = horizontal)
   align: 'left',     // 'left' | 'center' | 'right' — per-line alignment
-  mode: 'line',      // fill mode: 'line' | 'circle' | 'diamond'
-  diameter: null,    // circle diameter px
-  circleGap: null,   // circle gap px
-  diamondDistance: null, // px between neighbouring parallel grid lines (perpendicular)
-  diamondAngle: null,    // rhombus top/bottom corner angle in degrees
-  diamondShiftX: null,   // cell content shift along ex, % of the cell
-  diamondShiftY: null,   // cell content shift along ey, % of the cell
-  diamondShowGrid: null, // grid overlay visible
+  mode: 'line',      // fill mode: a key of MODES (modes/index.js)
   bgColor: COLOR_DEFAULTS.bg,     // canvas background (cross-step)
   textColor: COLOR_DEFAULTS.text, // pattern fill      (cross-step)
   axes: {},          // { axisTag: value } for variable fonts

@@ -1,13 +1,13 @@
 // =============================================================
-// diamond.js
+// modes/diamond-cut.js
 // Diamond mode: cuts the shifted text into pieces for the physics step.
-// Pure geometry (no DOM, no app state): index.html passes in the glyphs, the
+// Pure geometry (no DOM, no app state): modes/diamond.js passes in the glyphs, the
 // grid and the zones, and gets items for initPhysics(..., 'poly') back.
 //
 // Path booleans come from paper.js and the collision shapes from poly-decomp.
 // Both are classic scripts in vendor/, loaded on the first loadCutter() call.
 // =============================================================
-import { polyCollision } from './physics.js';
+import { polyCollision } from '../physics.js';
 
 // Overlap (px) between neighbouring zones INSIDE a cell, so that merging them
 // never has to deal with exactly coincident edges.
@@ -37,8 +37,8 @@ function loadScript(src) {
 export function loadCutter() {
   loading ??= (async () => {
     await Promise.all([
-      loadScript('./vendor/paper/paper-core.min.js'),
-      loadScript('./vendor/poly-decomp/decomp.min.js'),
+      loadScript('../vendor/paper/paper-core.min.js'),
+      loadScript('../vendor/poly-decomp/decomp.min.js'),
     ]);
     if (!window.paper || !window.decomp) throw new Error('Diamond libraries are missing');
     // A project without an element: paper.js keeps a private 1x1 canvas that is

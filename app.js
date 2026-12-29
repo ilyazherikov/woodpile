@@ -1,3 +1,9 @@
+// =============================================================
+// app.js
+// Ties everything together: the control panel, the canvas, the two steps,
+// font loading, undo, colours and SVG export. What depends on the fill mode
+// lives in modes/ (start with modes/index.js).
+// =============================================================
 import {
   initPhysics,
   updatePhysics,
@@ -8,7 +14,6 @@ import {
   captureState,
   restoreState,
 } from './physics.js';
-import { loadCutter, diamondPieces } from './diamond.js';
 import {
   state, shared, getCanvasPadding,
   DEBUG_GRID, GUIDE_ALPHA, TEXT_DEFAULTS, COLOR_DEFAULTS,
@@ -17,16 +22,13 @@ import {
   initFontPicker, fontPicker, setFontLabel, registerLocalFont, cancelPendingPick,
 } from './font-picker.js';
 import {
-  widthPx, layoutLines, textFits, textFitsCanvas, fitsVertically, truncateToFit,
+  textFits, textFitsCanvas, fitsVertically, truncateToFit,
 } from './text-layout.js';
 import { paintRangeFill, wireNumberInput, syncNumberDisabled } from './controls.js';
 import {
   initAxes, buildAxisSliders, updateFontInstance, applyVariationCSS, resetAxesToDefaults,
 } from './axes.js';
-import {
-  loadFreeType, syncFreeTypeFace, disposeFreeTypeFace, getHintedGlyph,
-  freeTypeReady, freeTypeFailed, hasFreeTypeFace, freeTypeFaceFailed,
-} from './freetype.js';
+import { MODES, currentMode } from './modes/index.js';
 
 // fontkit (ESM, browser-ready): parses fonts, shapes text, and —
 // crucially — produces variation-applied glyph outlines. Vendored as a
@@ -34,62 +36,33 @@ import {
 import * as fontkitNS from './vendor/fontkit.mjs';
 const fontkit = fontkitNS.default || fontkitNS;
 
-// ---------------- Constants ----------------
-const CURVE_STEPS = 8; // bezier flattening resolution
-const DIAMOND_GRID_LINE_WIDTH = 0.5; // px
-// Diamond mode: how far (px) every clip parallelogram is expanded outward,
-// so antialiasing leaves no hairline gaps between neighbouring pieces.
-const DIAMOND_SEAM_OVERLAP = 0.4;
-
-// ---------------- Render data ----------------
-
 let fontFaceUrl = null;     // blob URL backing the @font-face
-let currentLines = [];      // [{x,y,w,h,angle}] glyph-clipped strokes
-let currentDots = [];       // [{x,y,r}] circle-mode dots (cell centres)
-let hintedGlyphBoxes = [];  // circle mode: glyph bitmap frames (DEBUG_GRID only)
-let diamondTextPath = null; // diamond mode: Path2D of all glyph outlines (null = no ink)
-let diamondTextBox = null;  // diamond mode: { left, top, right, bottom } around that path
-let diamondGlyphs = [];     // diamond mode: [{ id, path, x, y }] the glyphs in that path
-let diamondCutter = 'idle'; // cutting libraries: 'idle' | 'loading' | 'ready' | 'failed'
-let diamondCutFailed = false; // the last cut failed (until something changes)
-let diamondCutting = false; // "Go to physics" is cutting the text into pieces
-let circleBuiltKey = null;  // circle mode: cache key of the last build
-let circleBuiltInst = null; //   ...and the fontInstance it was built with
 
 // Slider id -> { value, decimals } for the physics controls. The single
 // source of truth for physics defaults: physicsConfig below, "Go to
 // physics" and the "Reset settings" handler all read from here.
-// Entries with `byMode` have per-fill-mode { min, max, value } instead of
-// one value; "Go to physics" applies the current mode's range + value.
-// Line mode numbers must stay as they are (Line behaviour at defaults).
+// Entries marked `perMode` get their { min, max, value } from the current
+// mode's `physics` instead; "Go to physics" applies them.
 const PHYSICS_DEFAULTS = {
   frictionAir: { value: 0.4, decimals: 2 },
   restitution: { value: 0.3, decimals: 1 },
   friction: { value: 0.1, decimals: 1 },
   mouseForceScale: {
     decimals: 1,
-    byMode: {
-      line:   { min: 0.1, max: 2.0, value: 0.2 },
-      circle: { min: 0.5, max: 2.0, value: 1.0 },
-      diamond: { min: 0.1, max: 2.0, value: 1.0 },
-    },
+    perMode: true,
   },
   // Cursor push radius, px (read live by applyMouseForce).
   brushSize: {
     decimals: 0,
-    byMode: {
-      line:   { min: 10, max: 150, value: 90 },
-      circle: { min: 10, max: 150, value: 40 },
-      diamond: { min: 10, max: 150, value: 90 },
-    },
+    perMode: true,
   },
   spin: { value: 0.8, decimals: 2 },
 };
 
-// Default value of a physics control for a fill mode.
-function physicsDefault(key, mode) {
+// Default value of a physics control in the current fill mode.
+function physicsDefault(key) {
   const def = PHYSICS_DEFAULTS[key];
-  return def.byMode ? def.byMode[mode].value : def.value;
+  return def.perMode ? currentMode().physics[key].value : def.value;
 }
 
 // Live physics tuning, derived from the defaults above (same flat
@@ -98,210 +71,8 @@ function physicsDefault(key, mode) {
 // setBodyProperty / the mouseForceScale and brushSize sliders — never
 // reassigned.
 const physicsConfig = Object.fromEntries(
-  Object.keys(PHYSICS_DEFAULTS).map((key) => [key, physicsDefault(key, state.mode)])
+  Object.keys(PHYSICS_DEFAULTS).map((key) => [key, physicsDefault(key)])
 );
-
-// =========================================================
-// Geometry helpers
-// =========================================================
-
-// Sample a point on a cubic / quadratic bezier at parameter t.
-function cubicPt(x0, y0, x1, y1, x2, y2, x3, y3, t) {
-  const mt = 1 - t;
-  const a = mt * mt * mt, b = 3 * mt * mt * t, c = 3 * mt * t * t, d = t * t * t;
-  return { x: a * x0 + b * x1 + c * x2 + d * x3, y: a * y0 + b * y1 + c * y2 + d * y3 };
-}
-function quadPt(x0, y0, x1, y1, x2, y2, t) {
-  const mt = 1 - t;
-  const a = mt * mt, b = 2 * mt * t, c = t * t;
-  return { x: a * x0 + b * x1 + c * x2, y: a * y0 + b * y1 + c * y2 };
-}
-
-// Flatten a fontkit glyph Path into closed polygons (appended to
-// `out`), mapping every point through `tf` (font units -> canvas px,
-// including the baseline y-flip). Curves are sampled into segments.
-// Interpolating in canvas space is valid because `tf` is affine.
-function pushGlyphPolygons(path, tf, out) {
-  let cur = null;
-  let cx = 0, cy = 0; // current point, already in canvas space
-  for (const c of path.commands) {
-    const a = c.args;
-    if (c.command === 'moveTo') {
-      if (cur && cur.length) out.push(cur);
-      const p = tf(a[0], a[1]);
-      cur = [p]; cx = p.x; cy = p.y;
-    } else if (c.command === 'lineTo') {
-      const p = tf(a[0], a[1]);
-      cur.push(p); cx = p.x; cy = p.y;
-    } else if (c.command === 'quadraticCurveTo') {
-      const cp = tf(a[0], a[1]);
-      const p = tf(a[2], a[3]);
-      for (let i = 1; i <= CURVE_STEPS; i++) {
-        cur.push(quadPt(cx, cy, cp.x, cp.y, p.x, p.y, i / CURVE_STEPS));
-      }
-      cx = p.x; cy = p.y;
-    } else if (c.command === 'bezierCurveTo') {
-      const c1 = tf(a[0], a[1]);
-      const c2 = tf(a[2], a[3]);
-      const p = tf(a[4], a[5]);
-      for (let i = 1; i <= CURVE_STEPS; i++) {
-        cur.push(cubicPt(cx, cy, c1.x, c1.y, c2.x, c2.y, p.x, p.y, i / CURVE_STEPS));
-      }
-      cx = p.x; cy = p.y;
-    } else if (c.command === 'closePath') {
-      if (cur && cur.length) out.push(cur);
-      cur = null;
-    }
-  }
-  if (cur && cur.length) out.push(cur);
-}
-
-// Append a fontkit glyph Path to a Path2D, mapping every point through
-// `tf` like pushGlyphPolygons, but keeping the native curves (exact,
-// because `tf` is affine). Grows `box` around every point; curve control
-// points included, so the box contains the ink but may be a bit larger.
-function addGlyphToPath2D(path, tf, out, box) {
-  for (const { command, args } of path.commands) {
-    const pts = [];
-    for (let i = 0; i < args.length; i += 2) {
-      const p = tf(args[i], args[i + 1]);
-      pts.push(p.x, p.y);
-      box.left = Math.min(box.left, p.x); box.right = Math.max(box.right, p.x);
-      box.top = Math.min(box.top, p.y); box.bottom = Math.max(box.bottom, p.y);
-    }
-    out[command](...pts); // fontkit's command names are the Path2D methods
-  }
-}
-
-// Diamond grid: two families of parallel lines, mirrored about the
-// vertical axis, forming rhombi. Pure function of its arguments.
-//   distance: PERPENDICULAR distance between neighbouring parallel lines
-//   angleDeg: the rhombus's top and bottom corner angle
-// Returns { ex, ey, origin } in canvas coordinates (y down): ex / ey are
-// the cell's edge vectors (up-right / down-right) and origin is the grid
-// node at the LEFT corner of cell (0, 0), whose centre is the canvas
-// centre. Nodes are origin + i * ex + j * ey; the centre of cell (i, j)
-// is origin + (i + 0.5) * ex + (j + 0.5) * ey.
-function diamondGrid(width, height, distance, angleDeg) {
-  const a = (angleDeg * Math.PI) / 180;
-  const h = a / 2;
-  const side = distance / Math.sin(a);
-  const ex = { x: side * Math.sin(h), y: -side * Math.cos(h) };
-  const ey = { x: side * Math.sin(h), y: side * Math.cos(h) };
-  const origin = {
-    x: width / 2 - (ex.x + ey.x) / 2,
-    y: height / 2 - (ex.y + ey.y) / 2,
-  };
-  return { ex, ey, origin };
-}
-
-// Extent of a canvas-space box in grid coordinates (i along ex, j along
-// ey), for a diamondGrid() result.
-function diamondRange({ ex, ey, origin }, { left, top, right, bottom }) {
-  const det = ex.x * ey.y - ex.y * ey.x;
-  const is = [], js = [];
-  for (const [x, y] of [[left, top], [right, top], [left, bottom], [right, bottom]]) {
-    const dx = x - origin.x, dy = y - origin.y;
-    is.push((dx * ey.y - dy * ey.x) / det);
-    js.push((ex.x * dy - ex.y * dx) / det);
-  }
-  return {
-    iMin: Math.min(...is), iMax: Math.max(...is),
-    jMin: Math.min(...js), jMax: Math.max(...js),
-  };
-}
-
-// Cells [i, j] touching a canvas-space box: inside its grid range, and
-// the cell's own bounding box overlaps it (together an exact test).
-function diamondCellsInBox(grid, box) {
-  const { ex, ey, origin } = grid;
-  const { iMin, iMax, jMin, jMax } = diamondRange(grid, box);
-  const cells = [];
-  for (let i = Math.floor(iMin); i <= iMax; i++) {
-    for (let j = Math.floor(jMin); j <= jMax; j++) {
-      // Left corner; the cell spans ex + ey to the right, ex up, ey down.
-      const x = origin.x + i * ex.x + j * ey.x;
-      const y = origin.y + i * ex.y + j * ey.y;
-      if (x > box.right || x + ex.x + ey.x < box.left) continue;
-      if (y + ex.y > box.bottom || y + ey.y < box.top) continue;
-      cells.push([i, j]);
-    }
-  }
-  return cells;
-}
-
-// Cell shift: every cell's content moves by sx * ex + sy * ey (sx, sy in
-// 0..1) and wraps around inside the cell, which splits the cell into up
-// to 4 zones. Pure; the zones are the same for all cells. Returns
-// [{ u0, u1, v0, v1, su, sv, dx, dy }]: the zone's range in cell
-// coordinates and the offset its content is moved by, in cell coordinates
-// (su, sv) and in canvas px (dx, dy). Zero-size zones are
-// left out, so 0% / 100% on both axes gives one full zone with no offset.
-function diamondZones(sx, sy, { ex, ey }) {
-  const split = (s) => [
-    { from: s, to: 1, shift: s },
-    { from: 0, to: s, shift: s - 1 },
-  ].filter((z) => z.to > z.from);
-  const zones = [];
-  for (const u of split(sx)) {
-    for (const v of split(sy)) {
-      zones.push({
-        u0: u.from, u1: u.to, v0: v.from, v1: v.to,
-        su: u.shift, sv: v.shift,
-        dx: u.shift * ex.x + v.shift * ey.x,
-        dy: u.shift * ex.y + v.shift * ey.y,
-      });
-    }
-  }
-  return zones;
-}
-
-// Clip an infinite line to a set of polygons and return the spans
-// that fall INSIDE the filled region, using the non-zero winding
-// rule (so glyph counters / holes are correctly excluded).
-//
-// The line passes through (ox, oy) with unit direction (dx, dy);
-// (nx, ny) is the unit normal. Returns an array of [u0, u1] pairs,
-// where u is the signed distance along (dx, dy) from (ox, oy).
-function clipLineToPolygons(ox, oy, dx, dy, nx, ny, polys) {
-  const cr = [];
-  for (const poly of polys) {
-    const m = poly.length;
-    for (let i = 0; i < m; i++) {
-      const A = poly[i];
-      const B = poly[(i + 1) % m];
-      const va = (A.x - ox) * nx + (A.y - oy) * ny;
-      const vb = (B.x - ox) * nx + (B.y - oy) * ny;
-      // Half-open crossing test avoids double-counting shared vertices.
-      let dir = 0;
-      if (va <= 0 && vb > 0) dir = 1;
-      else if (va > 0 && vb <= 0) dir = -1;
-      else continue;
-      const t = va / (va - vb);
-      const ix = A.x + t * (B.x - A.x);
-      const iy = A.y + t * (B.y - A.y);
-      const u = (ix - ox) * dx + (iy - oy) * dy;
-      cr.push({ u, dir });
-    }
-  }
-  if (cr.length < 2) return [];
-  cr.sort((p, q) => p.u - q.u);
-
-  const spans = [];
-  let wind = 0;
-  for (let i = 0; i < cr.length - 1; i++) {
-    wind += cr[i].dir;
-    if (wind !== 0) spans.push([cr[i].u, cr[i + 1].u]);
-  }
-  // Merge touching spans so a single stroke stays one rectangle.
-  const merged = [];
-  for (const s of spans) {
-    const last = merged[merged.length - 1];
-    if (last && s[0] - last[1] < 1e-6) last[1] = s[1];
-    else merged.push([s[0], s[1]]);
-  }
-  return merged;
-}
 
 // The canvas may have become smaller: keep the text whole and, if it no
 // longer fits, lower the font size to the largest one that does. Never
@@ -330,233 +101,10 @@ function shrinkFontToFit() {
 // Pattern construction
 // =========================================================
 
-// Rebuild the pattern from the current text, font, size, axes and
-// pattern sliders: Line mode -> glyph-clipped line rectangles in
-// currentLines (drawn each frame); Circle mode -> currentDots from
-// FreeType glyph bitmaps (pre-rendered into dotsLayer); Diamond mode ->
-// the solid text outline in diamondTextPath (cut into pieces by Go to
-// physics). Go to physics turns each of them into bodies.
+// Rebuild the current mode's pattern from the text, font, size, axes and
+// shape settings.
 function rebuildPattern() {
-  // Circle mode: make sure FreeType and the face are (being) prepared,
-  // so the cache key below sees whether the face is ready.
-  if (state.mode === 'circle') ensureFreeType();
-  updateCircleError();
-  clearDiamondCutError();
-  // Circle mode is cached: skip the whole rebuild (glyph bitmaps -> dots)
-  // when none of its inputs changed since the last one.
-  const key = state.mode === 'circle' && shared.fontInstance ? circleCacheKey() : null;
-  if (key !== null && key === circleBuiltKey && shared.fontInstance === circleBuiltInst) return;
-
-  currentLines = [];
-  currentDots = [];
-  hintedGlyphBoxes = [];
-  diamondTextPath = null;
-  diamondTextBox = null;
-  diamondGlyphs = [];
-  circleBuiltKey = null;
-  circleBuiltInst = null;
-  if (!shared.fontInstance) { renderDotsLayer(); return; }
-  if (key !== null) {
-    // Mark as built up front so every exit below (including "no ink")
-    // is cached too; the dots layer is repainted on all of them.
-    circleBuiltKey = key;
-    circleBuiltInst = shared.fontInstance;
-    try { buildPattern(); } finally { renderDotsLayer(); }
-    return;
-  }
-  buildPattern();
-  if (state.mode === 'diamond') syncExpandBtn(); // enabled only when there is ink
-}
-
-// Everything the circle pattern depends on, except the font instance
-// (compared by identity: it's replaced on font load and axis changes).
-// Colours are deliberately NOT part of it: renderDotsLayer paints with
-// the current colour. The ppem and whether the FreeType face is ready
-// are: a build made while FreeType was still loading (empty) must not be
-// reused once it's ready.
-function circleCacheKey() {
-  return JSON.stringify([
-    textInput.value, state.fontSize, state.lineHeightPct, state.align,
-    state.diameter, state.circleGap, shared.p5.width, shared.p5.height,
-    circlePpem(), hasFreeTypeFace(),
-  ]);
-}
-
-// Circle mode: one dot = one pixel of a glyph bitmap at this ppem.
-function circlePpem() {
-  return Math.max(1, Math.round(state.fontSize / (state.diameter + state.circleGap)));
-}
-
-// The actual build behind rebuildPattern (state already cleared).
-function buildPattern() {
-
-  // Line mode: glyph outlines -> polygons -> clipped stripes.
-  // Circle mode works on the global grid (origin at canvas 0,0; step =
-  // diameter + gap): each baseline snaps to a grid row, and each glyph is
-  // FreeType's autohinted 1-bit bitmap at ppem = round(fontSize / step),
-  // one set pixel = one dot (addLineHintedCells).
-  // Diamond mode: glyph outlines -> one Path2D with native curves.
-  // Line breaking and alignment are the same in every mode, so the
-  // textarea caret matches.
-  const circle = state.mode === 'circle';
-  const diamond = state.mode === 'diamond';
-  if (circle && !hasFreeTypeFace()) return; // FreeType loading (or failed): empty canvas
-  const step = state.diameter + state.circleGap;
-
-  const margin = getCanvasPadding();
-  const { lines, lineHeight } = layoutLines(textInput.value);
-  const upm = shared.fontInstance.unitsPerEm || shared.font.unitsPerEm;
-  const scale = state.fontSize / upm;
-  const firstBaseline = margin + shared.fontInstance.ascent * scale;
-
-  // Each line's X origin is offset by its rendered width vs the available
-  // width so the block aligns left / center / right. widthPx() is the
-  // same measurement the wrap logic uses, so the end of a right-aligned
-  // line lands exactly on the right margin.
-  const availW = shared.p5.width - 2 * margin;
-  const polys = []; // line mode: every (variation-applied) glyph contour
-  const cells = new Set(); // circle mode: occupied cells "col,row" (union of glyph bitmaps)
-  const ppem = circlePpem();
-  // What to do with each glyph outline (line and diamond mode).
-  const addGlyph = diamond
-    ? (path, tf, id) => {
-        diamondTextPath ??= new Path2D();
-        diamondTextBox ??= { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
-        addGlyphToPath2D(path, tf, diamondTextPath, diamondTextBox);
-        diamondGlyphs.push({ id, path, ...tf(0, 0) });
-      }
-    : (path, tf) => pushGlyphPolygons(path, tf, polys);
-  for (let i = 0; i < lines.length; i++) {
-    if (!lines[i]) continue;
-    const baselineY = firstBaseline + i * lineHeight;
-    const lineW = widthPx(lines[i], state.fontSize);
-    let originX = margin; // left (default)
-    if (state.align === 'center') originX = margin + (availW - lineW) / 2;
-    else if (state.align === 'right') originX = margin + (availW - lineW);
-    if (originX < margin) originX = margin; // never offset left of the margin
-    if (circle) {
-      addLineHintedCells(lines[i], originX, Math.round(baselineY / step), scale, step, ppem, cells);
-    } else {
-      addLineOutlines(lines[i], originX, baselineY, scale, addGlyph);
-    }
-  }
-  if (circle) { dotsFromCells(cells, step); return; }
-  if (!polys.length) return; // always the case in Diamond mode
-  currentLines = linesFromPolygons(polys);
-}
-
-// Circle mode: each glyph is FreeType's autohinted 1-bit
-// bitmap at `ppem` (one pixel = one grid cell), placed the way bitmap
-// screens space text, re-synced at every word:
-//  - word start (first glyph of the line, or after whitespace): origin
-//    column = fontkit's exact pen x snapped to the nearest grid line;
-//  - inside a word: origin column = previous origin column + previous
-//    glyph's hinted advance (whole cells) + the pair's fontkit kerning
-//    (GPOS/kern, in cells, rounded), corrected with FreeType's
-//    lsb/rsb deltas (prev.rsbDelta - cur.lsbDelta > 32 -> -1 cell,
-//    < -31 -> +1 cell).
-// So spacing inside a word follows the hinted metrics, and the
-// accumulated rounding error goes into the spaces. Whitespace draws
-// nothing. Line layout, alignment and baselines are untouched: the line
-// still starts at fontkit's pen position, and the baseline is grid row
-// `baselineRow`. Set bit (c, r) -> cell (originCol + left + c,
-// baselineRow - top + r); cells collect in `cells` (a Set, so
-// overlapping bitmaps union).
-function addLineHintedCells(text, originX, baselineRow, scale, step, ppem, cells) {
-  const run = shared.fontInstance.layout(text);
-  const toCells = (fu) => Math.round((fu * scale) / step); // font units -> whole cells
-  let penX = 0;
-  let prev = null; // { col, bm, kern } of the previous glyph inside the current word
-  for (let i = 0; i < run.glyphs.length; i++) {
-    const glyph = run.glyphs[i];
-    const pos = run.positions[i];
-    const exactX = originX + penX * scale; // fontkit pen, canvas px
-    penX += pos.xAdvance;
-    const bm = getHintedGlyph(glyph.id, ppem);
-    if (isWhitespaceGlyph(glyph) || !bm) { prev = null; continue; } // next glyph re-syncs
-
-    let col;
-    if (!prev) {
-      col = Math.round(exactX / step);
-    } else {
-      col = prev.col + prev.bm.advance + toCells(prev.kern);
-      const d = prev.bm.rsbDelta - bm.lsbDelta;
-      if (d > 32) col -= 1;
-      else if (d < -31) col += 1;
-    }
-    // Kerning of the (this, next) pair: the GPOS/kern part of fontkit's
-    // advance (positioned advance minus the glyph's own advance).
-    prev = { col, bm, kern: pos.xAdvance - glyph.advanceWidth };
-
-    if (!bm.width || !bm.rows) continue;
-    // x/yOffset (mark positioning, font units) rounded to whole cells.
-    const col0 = col + toCells(pos.xOffset) + bm.left;
-    const row0 = baselineRow - toCells(pos.yOffset) - bm.top;
-    let any = false;
-    for (let r = 0; r < bm.rows; r++) {
-      const rowBytes = r * bm.pitch;
-      for (let c = 0; c < bm.width; c++) {
-        // Packed 1-bit rows, MSB first: a bit test is the point here.
-        // noinspection JSBitwiseOperatorUsage
-        if (bm.bits[rowBytes + (c >> 3)] & (0x80 >> (c & 7))) { cells.add(`${col0 + c},${row0 + r}`); any = true; }
-      }
-    }
-    if (any && DEBUG_GRID) {
-      hintedGlyphBoxes.push({ left: col0 * step, top: row0 * step, right: (col0 + bm.width) * step, bottom: (row0 + bm.rows) * step });
-    }
-  }
-}
-
-// True for glyphs that stand for whitespace only (space, tab, NBSP, …):
-// they end a word in addLineHintedCells.
-function isWhitespaceGlyph(glyph) {
-  const cps = glyph.codePoints;
-  return !!(cps && cps.length && cps.every((cp) => /\s/u.test(String.fromCodePoint(cp))));
-}
-
-// Occupied cells -> currentDots (cell centres), skipping cells whose
-// centre is off the canvas.
-function dotsFromCells(cells, step) {
-  const w = shared.p5.width, h = shared.p5.height;
-  const r = state.diameter / 2;
-  for (const key of cells) {
-    const comma = key.indexOf(',');
-    const x = (Number(key.slice(0, comma)) + 0.5) * step;
-    const y = (Number(key.slice(comma + 1)) + 0.5) * step;
-    if (x < 0 || y < 0 || x >= w || y >= h) continue;
-    currentDots.push({ x, y, r });
-  }
-}
-
-// An empty offscreen p5.Graphics matching the main canvas's size and
-// pixelDensity: `layer` itself, resized if needed, or a new one if null.
-function clearedLayer(layer) {
-  const p = shared.p5, w = p.width, h = p.height, pd = p.pixelDensity();
-  if (!layer) {
-    layer = p.createGraphics(w, h);
-    layer.pixelDensity(pd);
-    layer.elt.style.display = 'none'; // offscreen only (never shown)
-  } else if (layer.width !== w || layer.height !== h || layer.pixelDensity() !== pd) {
-    layer.pixelDensity(pd);
-    layer.resizeCanvas(w, h);
-  }
-  layer.clear();
-  return layer;
-}
-
-// ---- Circle-mode dots layer ----
-// currentDots pre-rendered into an offscreen p5.Graphics (same size and
-// pixelDensity as the main canvas), so a frame is one drawImage instead of
-// thousands of p.circle calls. Repainted only after a rebuild or a text
-// colour change.
-let dotsLayer = null;
-function renderDotsLayer() {
-  if (!shared.p5) return;
-  const g = dotsLayer = clearedLayer(dotsLayer);
-  if (!currentDots.length) return;
-  g.noStroke();
-  g.fill(state.textColor);
-  for (const d of currentDots) g.circle(d.x, d.y, d.r * 2);
+  if (shared.fontInstance) currentMode().rebuild();
 }
 
 // Debug overlay (DEBUG_GRID): frames per second (smoothed) and the
@@ -580,192 +128,6 @@ function drawPerfOverlay(p, bodyCount) {
   ctx.textBaseline = 'middle';
   ctx.fillText(text, p.width - w - 2, 18);
   ctx.restore();
-}
-
-// Debug overlay (DEBUG_GRID): the grid lines through the nodes
-// (k * step), a dot at every cell centre ((k + 0.5) * step) and a faint
-// frame around each glyph's bitmap. Drawn with the native context in
-// CSS px.
-function drawCircleDebug(p) {
-  const ctx = p.drawingContext;
-  const w = p.width, h = p.height;
-  const step = state.diameter + state.circleGap;
-  ctx.save();
-  ctx.beginPath();
-  for (let x = 0; x <= w; x += step) { ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, h); }
-  for (let y = 0; y <= h; y += step) { ctx.moveTo(0, y + 0.5); ctx.lineTo(w, y + 0.5); }
-  ctx.strokeStyle = 'rgba(20, 139, 253, 0.25)';
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.fillStyle = 'rgba(230, 40, 40, 0.7)';
-  for (let y = step / 2; y < h; y += step) {
-    for (let x = step / 2; x < w; x += step) ctx.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
-  }
-  // Each glyph's bitmap frame (all four edges on grid lines).
-  ctx.strokeStyle = 'rgba(0, 160, 80, 0.25)';
-  for (const b of hintedGlyphBoxes) {
-    ctx.strokeRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
-  }
-  ctx.restore();
-}
-
-// ---- Diamond-mode text layer ----
-// The text with every grid cell's content shifted, pre-rendered offscreen
-// like the dots layer. Checked once per frame and repainted only when one
-// of its inputs changed, so several slider events within one frame cost
-// one repaint.
-let diamondLayer = null;
-let diamondLayerPath = null; // the diamondTextPath it was painted from
-let diamondLayerKey = '';    // ...and every other input
-function drawDiamondText(p) {
-  if (!diamondTextPath) return;
-  const key = [diamondGeometryKey(), state.textColor, p.pixelDensity()].join('|');
-  if (diamondLayerPath !== diamondTextPath || diamondLayerKey !== key) {
-    diamondLayer = clearedLayer(diamondLayer);
-    paintDiamondText(diamondLayer.drawingContext, p.width, p.height);
-    diamondLayerPath = diamondTextPath;
-    diamondLayerKey = key;
-  }
-  p.drawingContext.drawImage(diamondLayer.elt, 0, 0, p.width, p.height);
-}
-
-// Everything the shifted cells depend on besides the text itself.
-function diamondGeometryKey() {
-  return [
-    state.diamondDistance, state.diamondAngle, state.diamondShiftX, state.diamondShiftY,
-    shared.p5.width, shared.p5.height,
-  ].join('|');
-}
-
-// One pass per zone: clip to that zone in all cells at once, then fill the
-// whole text once, moved by the zone's offset.
-function paintDiamondText(ctx, w, h) {
-  const grid = diamondGrid(w, h, state.diamondDistance, state.diamondAngle);
-  const { ex, ey, origin } = grid;
-  const zones = diamondZones(state.diamondShiftX / 100, state.diamondShiftY / 100, grid);
-  ctx.save();
-  ctx.fillStyle = state.textColor;
-  if (zones.length === 1) { // unshifted: the plain text
-    ctx.fill(diamondTextPath, 'nonzero');
-    ctx.restore();
-    return;
-  }
-  const cells = diamondCellsInBox(grid, diamondTextBox);
-  // The overlap in cell coordinates: opposite sides are `distance` apart.
-  const e = DIAMOND_SEAM_OVERLAP / state.diamondDistance;
-  for (const { u0, u1, v0, v1, dx, dy } of zones) {
-    // Same corner order (winding) for every cell, so under the nonzero
-    // rule overlapping parallelograms stay filled.
-    const corners = [[u0 - e, v0 - e], [u1 + e, v0 - e], [u1 + e, v1 + e], [u0 - e, v1 + e]]
-      .map(([u, v]) => [origin.x + u * ex.x + v * ey.x, origin.y + u * ex.y + v * ey.y]);
-    const clip = new Path2D();
-    for (const [i, j] of cells) {
-      const cx = i * ex.x + j * ey.x, cy = i * ex.y + j * ey.y;
-      clip.moveTo(corners[0][0] + cx, corners[0][1] + cy);
-      for (let k = 1; k < 4; k++) clip.lineTo(corners[k][0] + cx, corners[k][1] + cy);
-      clip.closePath();
-    }
-    ctx.save();
-    ctx.clip(clip, 'nonzero');
-    ctx.translate(dx, dy);
-    ctx.fill(diamondTextPath, 'nonzero');
-    ctx.restore();
-  }
-  ctx.restore();
-}
-
-// Diamond mode: the grid over the whole canvas, in the brush ring's colour and
-// opacity but thinner.
-// A visual guide only. Computed from the live canvas size and sliders on
-// every frame, so it needs no rebuild.
-function drawDiamondGrid(p) {
-  const w = p.width, h = p.height;
-  const grid = diamondGrid(w, h, state.diamondDistance, state.diamondAngle);
-  const { ex, ey, origin } = grid;
-  const { iMin, iMax, jMin, jMax } = diamondRange(grid, { left: 0, top: 0, right: w, bottom: h });
-
-  const ctx = p.drawingContext;
-  const node = (i, j) => [origin.x + i * ex.x + j * ey.x, origin.y + i * ex.y + j * ey.y];
-  ctx.save();
-  ctx.beginPath();
-  for (let i = Math.ceil(iMin); i <= iMax; i++) { ctx.moveTo(...node(i, jMin)); ctx.lineTo(...node(i, jMax)); }
-  for (let j = Math.ceil(jMin); j <= jMax; j++) { ctx.moveTo(...node(iMin, j)); ctx.lineTo(...node(iMax, j)); }
-  ctx.globalAlpha = GUIDE_ALPHA;
-  ctx.strokeStyle = state.textColor;
-  ctx.lineWidth = DIAMOND_GRID_LINE_WIDTH;
-  ctx.stroke();
-  ctx.restore();
-}
-
-// Shape one line with fontkit and call addGlyph(path, tf, id) for every glyph
-// that has an outline. Glyph paths are in font units, y-up; `tf` maps
-// them to canvas px (scale by `scale`, flip y about the baseline).
-function addLineOutlines(text, originX, baselineY, scale, addGlyph) {
-  const run = shared.fontInstance.layout(text);
-  let penX = 0;
-  for (let i = 0; i < run.glyphs.length; i++) {
-    const glyph = run.glyphs[i];
-    const pos = run.positions[i];
-    const gx = penX + pos.xOffset;
-    const gy = pos.yOffset;
-    const tf = (x, y) => ({
-      x: originX + (gx + x) * scale,
-      y: baselineY - (gy + y) * scale,
-    });
-    if (glyph.path && glyph.path.commands.length) {
-      addGlyph(glyph.path, tf, glyph.id);
-    }
-    penX += pos.xAdvance;
-  }
-}
-
-// Intersect the parallel-line pattern with the glyph polygons and
-// return one rectangle per visible span: [{x,y,w,h,angle}] where
-// x/y is the segment CENTER, w = length, h = thickness, angle in
-// radians. Lines run along d = (cos a, sin a) and are stacked along
-// the normal n = (-sin a, cos a), spaced (thickness + gap) apart,
-// anchored to a fixed grid through the origin so the stripes stay
-// stable while editing.
-function linesFromPolygons(polys) {
-  const rects = [];
-  const t = state.thickness;
-  const step = t + state.gap;
-  const a = (state.angle * Math.PI) / 180;
-
-  const dx = Math.cos(a), dy = Math.sin(a);
-  const nx = -Math.sin(a), ny = Math.cos(a);
-
-  // Range of perpendicular offsets that cover the glyph bbox.
-  let sMin = Infinity, sMax = -Infinity;
-  for (const poly of polys) {
-    for (const v of poly) {
-      const s = v.x * nx + v.y * ny;
-      if (s < sMin) sMin = s;
-      if (s > sMax) sMax = s;
-    }
-  }
-
-  const kStart = Math.ceil(sMin / step);
-  const kEnd = Math.floor(sMax / step);
-  for (let k = kStart; k <= kEnd; k++) {
-    const s = k * step;
-    const ox = s * nx;
-    const oy = s * ny;
-    const spans = clipLineToPolygons(ox, oy, dx, dy, nx, ny, polys);
-    for (const [u0, u1] of spans) {
-      const len = u1 - u0;
-      if (len <= 0) continue;
-      const um = (u0 + u1) / 2;
-      rects.push({
-        x: ox + um * dx,
-        y: oy + um * dy,
-        w: len,
-        h: t,
-        angle: a,
-      });
-    }
-  }
-  return rects;
 }
 
 // Drives the physics step + mouse interaction. Set true the moment
@@ -822,61 +184,11 @@ const sketch = (p) => {
       return;
     }
 
-    let bodyCount = 0;
-    if (state.mode === 'circle') {
-      if (physicsActive) {
-        // Live circle bodies: one path, one fill (thousands of bodies;
-        // a p.circle call each would be far slower).
-        const arr = getBodies();
-        bodyCount = arr.length;
-        const ctx = p.drawingContext;
-        ctx.beginPath();
-        for (const b of arr) {
-          ctx.moveTo(b.x + b.r, b.y);
-          ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-        }
-        ctx.fillStyle = state.textColor;
-        ctx.fill();
-      } else {
-        // Static dots are pre-rendered (renderDotsLayer); one blit per frame.
-        if (dotsLayer) p.drawingContext.drawImage(dotsLayer.elt, 0, 0, p.width, p.height);
-        if (DEBUG_GRID) drawCircleDebug(p); // overlay on top of the dots
-      }
-    } else if (state.mode === 'diamond') {
-      if (physicsActive) {
-        // One cached Path2D per piece, relative to its body's position.
-        const arr = getBodies();
-        bodyCount = arr.length;
-        const ctx = p.drawingContext;
-        ctx.save();
-        ctx.fillStyle = state.textColor;
-        for (const b of arr) {
-          ctx.save();
-          ctx.translate(b.x, b.y);
-          ctx.rotate(b.angle);
-          ctx.fill(b.visual.path, 'nonzero');
-          ctx.restore();
-        }
-        ctx.restore();
-      } else {
-        drawDiamondText(p);
-        if (state.diamondShowGrid) drawDiamondGrid(p); // guide, on top of the text
-      }
-    } else {
-      p.fill(state.textColor);
-      p.noStroke();
-      const arr = physicsActive ? getBodies() : currentLines;
-      if (physicsActive) bodyCount = arr.length;
-      for (const r of arr) {
-        p.push();
-        p.translate(r.x, r.y);
-        p.rotate(r.angle);
-        p.rect(0, 0, r.w, r.h);
-        p.pop();
-      }
-    }
+    const bodies = physicsActive ? getBodies() : null;
+    if (bodies) currentMode().drawBodies(p, bodies);
+    else currentMode().draw(p);
     if (physicsActive && pointerOverCanvas) drawBrushRing(p);
-    if (DEBUG_GRID) drawPerfOverlay(p, bodyCount);
+    if (DEBUG_GRID) drawPerfOverlay(p, bodies ? bodies.length : 0);
   };
 
   // Brush ring: thin outline of the push radius centred on the cursor,
@@ -999,50 +311,42 @@ const uploadControl = document.getElementById('upload-control');
 const uploadOverlay = document.getElementById('empty-state');
 const fontInput = document.getElementById('font-input');
 const fontError = document.getElementById('font-error');
-const circleError = document.getElementById('circle-error');
-const diamondError = document.getElementById('diamond-error');
-const diamondErrorDetail = document.getElementById('diamond-error-detail');
-const circleErrorDetail = document.getElementById('circle-error-detail');
 const axesContainer = document.getElementById('axes-container');
 const textInput = document.getElementById('text-input');
 
 const fontSizeInput = document.getElementById('fontSize');
 const FONT_SIZE_MIN = Number(fontSizeInput.min); // see syncFontSizeMin()
 const lineHeightInput = document.getElementById('lineHeight');
-const thicknessInput = document.getElementById('thickness');
-const gapInput = document.getElementById('gap');
-const angleInput = document.getElementById('angle');
 const fontSizeVal = document.getElementById('fontSize-val');
 const lineHeightVal = document.getElementById('lineHeight-val');
-const thicknessVal = document.getElementById('thickness-val');
-const gapVal = document.getElementById('gap-val');
-const angleVal = document.getElementById('angle-val');
-const circleDiameterInput = document.getElementById('circleDiameter');
-const circleGapInput = document.getElementById('circleGap');
-const circleDiameterVal = document.getElementById('circleDiameter-val');
-const circleGapVal = document.getElementById('circleGap-val');
-const diamondDistanceInput = document.getElementById('diamondDistance');
-const diamondAngleInput = document.getElementById('diamondAngle');
-const diamondDistanceVal = document.getElementById('diamondDistance-val');
-const diamondAngleVal = document.getElementById('diamondAngle-val');
-const diamondShiftXInput = document.getElementById('diamondShiftX');
-const diamondShiftYInput = document.getElementById('diamondShiftY');
-const diamondShiftXVal = document.getElementById('diamondShiftX-val');
-const diamondShiftYVal = document.getElementById('diamondShiftY-val');
-const diamondShowGridInput = document.getElementById('diamondShowGrid');
 const modeButtons = document.querySelectorAll('#mode-selector .seg-item');
 
-// Shape params start at the sliders' HTML defaults (single source).
-state.thickness = Number(thicknessInput.defaultValue);
-state.gap = Number(gapInput.defaultValue);
-state.angle = Number(angleInput.defaultValue);
-state.diameter = Number(circleDiameterInput.defaultValue);
-state.circleGap = Number(circleGapInput.defaultValue);
-state.diamondDistance = Number(diamondDistanceInput.defaultValue);
-state.diamondAngle = Number(diamondAngleInput.defaultValue);
-state.diamondShiftX = Number(diamondShiftXInput.defaultValue);
-state.diamondShiftY = Number(diamondShiftYInput.defaultValue);
-state.diamondShowGrid = diamondShowGridInput.defaultChecked;
+// Every mode's shape controls: [{ mode, key, input, num }]. `num` is the
+// number field paired with a slider, null for a checkbox.
+const shapeControls = Object.values(MODES).flatMap((mode) => [
+  ...Object.entries(mode.sliders).map(([key, id]) => ({
+    mode, key, input: document.getElementById(id), num: document.getElementById(`${id}-val`),
+  })),
+  ...Object.entries(mode.toggles || {}).map(([key, id]) => ({
+    mode, key, input: document.getElementById(id), num: null,
+  })),
+]);
+
+// Shape settings -> the HTML defaults of their controls (single source).
+// Doesn't rebuild. All modes, or just `only`.
+function resetShapeParams(only = null) {
+  for (const { mode, key, input, num } of shapeControls) {
+    if (only && mode !== only) continue;
+    if (num) {
+      input.value = num.value = input.defaultValue;
+      mode.params[key] = Number(input.defaultValue);
+      paintRangeFill(input);
+    } else {
+      mode.params[key] = input.checked = input.defaultChecked;
+    }
+  }
+}
+resetShapeParams();
 
 // Seed the size / line-height controls and the caret's CSS metrics from
 // TEXT_DEFAULTS, so those numbers live in exactly one place instead of
@@ -1080,10 +384,7 @@ function showStep(n) {
 // Tier 1 includes the dynamically-created axis sliders.
 function tier1Controls() {
   return [
-    fontSizeInput, lineHeightInput, thicknessInput, gapInput, angleInput,
-    circleDiameterInput, circleGapInput,
-    diamondDistanceInput, diamondAngleInput,
-    diamondShiftXInput, diamondShiftYInput, diamondShowGridInput,
+    fontSizeInput, lineHeightInput, ...shapeControls.map(({ input }) => input),
     resetSettingsBtn, expandBtn,
     ...axesContainer.querySelectorAll('.axis-input'),
     ...document.querySelectorAll('#align-selector .seg-item'),
@@ -1100,45 +401,9 @@ function setTier1Enabled(en) {
   syncExpandBtn();
   syncNumberDisabled();
 }
-const PHYSICS_MODES = ['line', 'circle', 'diamond'];
-// Go to physics follows Tier 1. In Diamond mode it also needs ink and the
-// cutting libraries, and is off while the text is being cut.
+// "Go to physics" follows Tier 1, and the mode can hold it back.
 function syncExpandBtn() {
-  if (!PHYSICS_MODES.includes(state.mode)) expandBtn.disabled = true;
-  else if (state.mode === 'diamond') {
-    expandBtn.disabled = !shared.font || state.expanded || !diamondTextPath ||
-      diamondCutter !== 'ready' || diamondCutting;
-  }
-}
-// Diamond-mode error notice: the libraries didn't load (stays until a
-// reload), or the last cut failed.
-function updateDiamondError() {
-  const loadFailed = diamondCutter === 'failed';
-  diamondError.hidden = !loadFailed && !diamondCutFailed;
-  if (!diamondError.hidden) {
-    diamondErrorDetail.textContent = loadFailed
-      ? 'The cutting tools didn’t load. Reload the page to try again. Line and Circle modes still work.'
-      : 'This text couldn’t be cut into pieces. Try another font or different grid settings.';
-  }
-}
-// Called by every rebuild (text, font, mode, new attempt) and by the
-// Diamond controls, which don't rebuild.
-function clearDiamondCutError() {
-  if (!diamondCutFailed) return;
-  diamondCutFailed = false;
-  updateDiamondError();
-}
-// Load the cutting libraries the first time Diamond mode is used.
-function ensureDiamondCutter() {
-  if (diamondCutter !== 'idle') return;
-  diamondCutter = 'loading';
-  loadCutter().then(() => {
-    diamondCutter = 'ready';
-  }, (err) => {
-    console.error('[Diamond] loading the cutting libraries failed', err);
-    diamondCutter = 'failed';
-    updateDiamondError();
-  }).then(syncExpandBtn);
+  expandBtn.disabled = !shared.font || state.expanded || !currentMode().canExpand();
 }
 function setTier2Enabled(en) {
   physicsInputs.forEach((i) => (i.disabled = !en));
@@ -1160,8 +425,6 @@ function setColorControlsEnabled(en) {
   colorControls().forEach((c) => { if (c) c.disabled = !en; });
 }
 
-// ---- Range slider fill --------------------------------------
-
 // Every static range slider paints itself on input; axis sliders wire
 // this up as they're created. Initial paint happens on load below.
 document.querySelectorAll('input[type="range"]').forEach((el) => {
@@ -1173,15 +436,7 @@ document.querySelectorAll('input[type="range"]').forEach((el) => {
 // they're built in buildAxisSliders().
 wireNumberInput(fontSizeVal, fontSizeInput);
 wireNumberInput(lineHeightVal, lineHeightInput);
-wireNumberInput(thicknessVal, thicknessInput);
-wireNumberInput(gapVal, gapInput);
-wireNumberInput(angleVal, angleInput);
-wireNumberInput(circleDiameterVal, circleDiameterInput);
-wireNumberInput(circleGapVal, circleGapInput);
-wireNumberInput(diamondDistanceVal, diamondDistanceInput);
-wireNumberInput(diamondAngleVal, diamondAngleInput);
-wireNumberInput(diamondShiftXVal, diamondShiftXInput);
-wireNumberInput(diamondShiftYVal, diamondShiftYInput);
+shapeControls.forEach(({ input, num }) => { if (num) wireNumberInput(num, input); });
 Object.keys(PHYSICS_DEFAULTS).forEach((key) => {
   wireNumberInput(document.getElementById(`${key}-val`), document.getElementById(key));
 });
@@ -1245,7 +500,7 @@ async function loadFontFile(file, { label } = {}) {
   try {
     shared.font = parsed;
     shared.fontBytes = bytes;
-    freetypeFontChanged(); // drop the old FreeType face (+ new one in Circle mode)
+    Object.values(MODES).forEach((mode) => mode.fontChanged?.());
     fontError.hidden = true;
 
     injectFontFace(file);
@@ -1289,6 +544,7 @@ async function loadFontFile(file, { label } = {}) {
 
 initFontPicker({ loadFontFile });
 initAxes({ rebuildPattern });
+Object.values(MODES).forEach((mode) => mode.init?.({ rebuildPattern, syncExpandBtn }));
 
 fontInput.addEventListener('change', async (e) => {
   cancelPendingPick();
@@ -1347,87 +603,6 @@ function injectFontFace(file) {
     `@font-face { font-family: 'UploadedFont'; src: url('${fontFaceUrl}'); }`;
 }
 
-// Circle-mode error notice: FreeType failed to init, or couldn't open
-// the current font. The notice is a circle-only control, so applyModeUI
-// hides it in Line mode.
-function updateCircleError() {
-  const failed = freeTypeFailed() || freeTypeFaceFailed();
-  circleError.hidden = !failed;
-  if (failed) {
-    circleErrorDetail.textContent = freeTypeFailed()
-      ? 'The dot renderer didn’t start. Reload the page to try again. Line mode still works.'
-      : 'The dot renderer can’t open this font. Try another font, or use Line mode.';
-  }
-}
-
-// Circle mode needs a face. If the module is ready the face is built
-// synchronously (the caller's rebuild uses it); otherwise the module is
-// loaded once and the pattern is rebuilt when it's ready (or, if init
-// fails, rebuilt so the error notice shows). Safe to call repeatedly.
-function ensureFreeType() {
-  // After a failed init, don't retry (the rejection handler's rebuild
-  // would call this again and loop).
-  if (freeTypeFailed() || state.mode !== 'circle' || !shared.fontBytes) return;
-  if (freeTypeReady()) { syncFreeTypeFace(); return; }
-  loadFreeType().then(() => {
-    // The font or mode may have changed while the module loaded.
-    if (state.mode !== 'circle' || !shared.fontBytes) return;
-    syncFreeTypeFace();
-    rebuildPattern();
-  }, () => { if (state.mode === 'circle') rebuildPattern(); });
-}
-
-// Called once per committed font: free the old face now; build the new
-// one right away only if we're already in Circle mode.
-function freetypeFontChanged() {
-  disposeFreeTypeFace();
-  ensureFreeType();
-}
-
-// Line-mode shape params (thickness, gap, angle) + their sliders/number
-// fields -> the sliders' HTML defaults (no rebuild).
-function resetLineShape() {
-  thicknessInput.value = thicknessVal.value = thicknessInput.defaultValue;
-  gapInput.value = gapVal.value = gapInput.defaultValue;
-  angleInput.value = angleVal.value = angleInput.defaultValue;
-  state.thickness = Number(thicknessInput.defaultValue);
-  state.gap = Number(gapInput.defaultValue);
-  state.angle = Number(angleInput.defaultValue);
-  [thicknessInput, gapInput, angleInput].forEach(paintRangeFill);
-}
-
-// Set circle params + their sliders/number fields (no rebuild).
-function setCircleShape(diameter, gap) {
-  state.diameter = diameter;
-  state.circleGap = gap;
-  circleDiameterInput.value = circleDiameterVal.value = String(diameter);
-  circleGapInput.value = circleGapVal.value = String(gap);
-  [circleDiameterInput, circleGapInput].forEach(paintRangeFill);
-}
-
-// Circle-mode shape params -> the sliders' HTML defaults.
-function resetCircleShape() {
-  setCircleShape(
-    Number(circleDiameterInput.defaultValue),
-    Number(circleGapInput.defaultValue)
-  );
-}
-
-// Diamond-mode shape params + their sliders/number fields and the grid
-// switch -> their HTML defaults (no rebuild).
-function resetDiamondShape() {
-  diamondDistanceInput.value = diamondDistanceVal.value = diamondDistanceInput.defaultValue;
-  diamondAngleInput.value = diamondAngleVal.value = diamondAngleInput.defaultValue;
-  state.diamondDistance = Number(diamondDistanceInput.defaultValue);
-  state.diamondAngle = Number(diamondAngleInput.defaultValue);
-  diamondShiftXInput.value = diamondShiftXVal.value = diamondShiftXInput.defaultValue;
-  diamondShiftYInput.value = diamondShiftYVal.value = diamondShiftYInput.defaultValue;
-  state.diamondShiftX = Number(diamondShiftXInput.defaultValue);
-  state.diamondShiftY = Number(diamondShiftYInput.defaultValue);
-  state.diamondShowGrid = diamondShowGridInput.checked = diamondShowGridInput.defaultChecked;
-  [diamondDistanceInput, diamondAngleInput, diamondShiftXInput, diamondShiftYInput].forEach(paintRangeFill);
-}
-
 // Reflect state.mode in the switcher and show only that mode's controls
 // (a control's data-mode may list several modes, space-separated).
 function applyModeUI() {
@@ -1438,9 +613,7 @@ function applyModeUI() {
 }
 
 function resetTier1Params() {
-  resetLineShape();
-  resetCircleShape();
-  resetDiamondShape();
+  resetShapeParams();
   state.align = 'left';
   document.querySelectorAll('#align-selector .seg-item')
     .forEach((b) => b.classList.toggle('selected', b.dataset.align === 'left'));
@@ -1560,66 +733,15 @@ lineHeightInput.addEventListener('input', () => {
   rebuildPattern();
 });
 
-thicknessInput.addEventListener('input', () => {
-  state.thickness = Number(thicknessInput.value);
-  thicknessVal.value = state.thickness;
-  rebuildPattern();
-});
-
-gapInput.addEventListener('input', () => {
-  state.gap = Number(gapInput.value);
-  gapVal.value = state.gap;
-  rebuildPattern();
-});
-
-angleInput.addEventListener('input', () => {
-  state.angle = Number(angleInput.value);
-  angleVal.value = state.angle;
-  rebuildPattern();
-});
-
-circleDiameterInput.addEventListener('input', () => {
-  state.diameter = Number(circleDiameterInput.value);
-  circleDiameterVal.value = state.diameter;
-  rebuildPattern();
-});
-
-circleGapInput.addEventListener('input', () => {
-  state.circleGap = Number(circleGapInput.value);
-  circleGapVal.value = state.circleGap;
-  rebuildPattern();
-});
-
-// Diamond controls don't change the text path, so no rebuild: p.draw
-// repaints the text layer when its inputs change (drawDiamondText) and
-// computes the grid every frame (drawDiamondGrid).
-diamondDistanceInput.addEventListener('input', () => {
-  state.diamondDistance = Number(diamondDistanceInput.value);
-  diamondDistanceVal.value = state.diamondDistance;
-  clearDiamondCutError();
-});
-
-diamondAngleInput.addEventListener('input', () => {
-  state.diamondAngle = Number(diamondAngleInput.value);
-  diamondAngleVal.value = state.diamondAngle;
-  clearDiamondCutError();
-});
-
-diamondShiftXInput.addEventListener('input', () => {
-  state.diamondShiftX = Number(diamondShiftXInput.value);
-  diamondShiftXVal.value = state.diamondShiftX;
-  clearDiamondCutError();
-});
-
-diamondShiftYInput.addEventListener('input', () => {
-  state.diamondShiftY = Number(diamondShiftYInput.value);
-  diamondShiftYVal.value = state.diamondShiftY;
-  clearDiamondCutError();
-});
-
-diamondShowGridInput.addEventListener('change', () => {
-  state.diamondShowGrid = diamondShowGridInput.checked;
-  clearDiamondCutError();
+// Shape controls: value -> the mode's params -> rebuild (or whatever the mode
+// does instead).
+shapeControls.forEach(({ mode, key, input, num }) => {
+  input.addEventListener(num ? 'input' : 'change', () => {
+    mode.params[key] = num ? Number(input.value) : input.checked;
+    if (num) num.value = mode.params[key];
+    if (mode.paramChanged) mode.paramChanged();
+    else rebuildPattern();
+  });
 });
 
 // ---- Fill-mode selector (Tier 1; also live in Step 2) ----
@@ -1631,12 +753,12 @@ modeButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
     if (btn.disabled || btn.dataset.mode === state.mode) return;
     if (state.expanded) returnToStep1();
+    currentMode().leave();
     state.mode = btn.dataset.mode;
-    if (state.mode === 'line') resetLineShape();
-    else if (state.mode === 'circle') resetCircleShape();
-    else if (state.mode === 'diamond') { resetDiamondShape(); ensureDiamondCutter(); }
+    resetShapeParams(currentMode());
+    currentMode().enter?.();
     applyModeUI();
-    expandBtn.disabled = !PHYSICS_MODES.includes(state.mode);
+    syncExpandBtn();
     rebuildPattern(); // first Circle activation also starts loading FreeType
   });
 });
@@ -1662,56 +784,15 @@ textInput.addEventListener('input', () => {
 // Expand: glyph outlines -> physics bodies
 // =========================================================
 // "Go to physics" (formerly Expand): turn the current pattern into bodies
-// and hand control to Step 2. Line mode: one rectangle per stripe
-// segment (currentLines). Circle mode: one circle per dot (currentDots),
-// rotation locked. Diamond mode: one polygon per piece of ink, cut first
-// (cutDiamondAndExpand), which takes a moment.
-expandBtn.addEventListener('click', () => {
-  if (state.expanded || !shared.font || !PHYSICS_MODES.includes(state.mode)) return;
+// and hand control to Step 2. Most modes answer at once; Diamond cuts the
+// text first, which takes a moment, and gives up (null) if anything changed.
+expandBtn.addEventListener('click', async () => {
+  if (state.expanded || !shared.font) return;
   rebuildPattern();
-  if (state.mode === 'diamond') { void cutDiamondAndExpand(); return; }
-  if (state.mode === 'circle' ? !currentDots.length : !currentLines.length) return;
-  if (state.mode === 'circle') expandInto(currentDots, 'circle');
-  else expandInto(currentLines);
+  const mode = currentMode();
+  const items = await mode.makeItems();
+  if (items) expandInto(items, mode.shape);
 });
-
-// Diamond mode: cut the text in batches, then enter Step 2, unless the
-// text, font, mode or a setting changed meanwhile (then stay in Step 1).
-async function cutDiamondAndExpand() {
-  if (diamondCutting || diamondCutter !== 'ready' || !diamondTextPath) return;
-  const path = diamondTextPath;        // replaced by every rebuild
-  const key = diamondGeometryKey();
-  const isCurrent = () => state.mode === 'diamond' && !state.expanded &&
-    diamondTextPath === path && diamondGeometryKey() === key;
-  diamondCutting = true;
-  syncExpandBtn();
-  let pieces = null; // stays null if abandoned
-  let failed = false;
-  try {
-    const grid = diamondGrid(shared.p5.width, shared.p5.height, state.diamondDistance, state.diamondAngle);
-    pieces = await diamondPieces({
-      glyphs: diamondGlyphs,
-      scale: state.fontSize / (shared.fontInstance.unitsPerEm || shared.font.unitsPerEm),
-      grid,
-      distance: state.diamondDistance,
-      zones: diamondZones(state.diamondShiftX / 100, state.diamondShiftY / 100, grid),
-      overlap: DIAMOND_SEAM_OVERLAP,
-      isCurrent,
-    });
-  } catch (err) {
-    console.error('[Diamond] cutting failed', err);
-    failed = true;
-  } finally {
-    diamondCutting = false;
-    syncExpandBtn();
-  }
-  if (pieces?.length) { expandInto(pieces, 'poly'); return; }
-  // No error if the cut was abandoned because something changed.
-  if ((failed || pieces) && isCurrent()) {
-    diamondCutFailed = true;
-    updateDiamondError();
-  }
-}
 
 // Hand the items to the physics engine and switch to Step 2.
 function expandInto(items, shape) {
@@ -1839,27 +920,22 @@ function updateSelectionColor() {
 // .clr-field with its own thumbnail button; we hide that thumbnail in CSS
 // and use the design's own square swatch as the trigger (below).
 
-// Shared appliers: normalize -> set state -> paint swatch -> rebuild the
-// canvas. Bound to BOTH 'input' (live as the user picks / types) and
-// 'change' (Coloris fires this on close), so a picked value is caught
-// reliably however Coloris dispatches it. Invalid partials are ignored.
-// Circle mode never rebuilds for a colour: the dots carry no colour and
-// p.draw reads bgColor each frame; a text colour only repaints the
-// pre-rendered dots layer. Diamond mode needs neither: its path carries no
-// colour, and p.draw repaints the text layer when the text colour changes.
+// Shared appliers: normalize -> set state -> paint swatch. Bound to BOTH
+// 'input' (live as the user picks / types) and 'change' (Coloris fires this
+// on close), so a picked value is caught reliably however Coloris dispatches
+// it. Invalid partials are ignored. p.draw reads both colours every frame;
+// only a mode that pre-renders in the text colour has to be told.
 function applyBg() {
   const v = normalizeHex(bgHex.value);
   if (!v) return;
   state.bgColor = v; updateSelectionColor(); bgSwatch.style.background = v;
-  if (state.mode === 'line') rebuildPattern();
 }
 function applyText() {
   const v = normalizeHex(textHex.value);
   if (!v) return;
   const changed = v !== state.textColor;
   state.textColor = v; textSwatch.style.background = v;
-  if (state.mode === 'line') rebuildPattern();
-  else if (state.mode === 'circle' && changed) renderDotsLayer();
+  if (changed) currentMode().textColorChanged?.();
 }
 bgHex.addEventListener('input', applyBg);
 bgHex.addEventListener('change', applyBg);
@@ -1917,29 +993,7 @@ exportBtn.addEventListener('click', () => {
   let rects =
     `  <rect x="0" y="0" width="${w}" height="${h}" fill="${state.bgColor}" />\n`;
 
-  for (const b of getBodies()) {
-    if (b.shape === 'circle') {
-      rects +=
-        `  <circle cx="${b.x.toFixed(2)}" cy="${b.y.toFixed(2)}" r="${b.r.toFixed(2)}" ` +
-        `fill="${state.textColor}" />\n`;
-      continue;
-    }
-    if (b.shape === 'poly') {
-      rects +=
-        `  <path d="${b.visual.d}" fill="${state.textColor}" ` +
-        `transform="translate(${b.x.toFixed(2)} ${b.y.toFixed(2)}) ` +
-        `rotate(${((b.angle * 180) / Math.PI).toFixed(2)})" />\n`;
-      continue;
-    }
-    const x = b.x - b.w / 2;
-    const y = b.y - b.h / 2;
-    const deg = (b.angle * 180) / Math.PI;
-    rects +=
-      `  <rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" ` +
-      `width="${b.w.toFixed(2)}" height="${b.h.toFixed(2)}" ` +
-      `fill="${state.textColor}" ` +
-      `transform="rotate(${deg.toFixed(2)} ${b.x.toFixed(2)} ${b.y.toFixed(2)})" />\n`;
-  }
+  for (const b of getBodies()) rects += `  ${currentMode().bodyToSvg(b, state.textColor)}\n`;
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" ` +
@@ -1978,7 +1032,7 @@ Object.keys(PHYSICS_DEFAULTS).forEach((key) => {
 function resetPhysicsToDefaults() {
   Object.keys(PHYSICS_DEFAULTS).forEach((key) => {
     const el = document.getElementById(key);
-    const value = physicsDefault(key, state.mode);
+    const value = physicsDefault(key);
     el.value = String(value);
     setPhysicsValue(key, value);
     paintRangeFill(el);
@@ -1990,8 +1044,8 @@ function resetPhysicsToDefaults() {
 // clamping reads the slider's min/max). Called by "Go to physics".
 function applyModePhysicsSettings() {
   Object.entries(PHYSICS_DEFAULTS).forEach(([key, def]) => {
-    if (!def.byMode) return;
-    const { min, max, value } = def.byMode[state.mode];
+    if (!def.perMode) return;
+    const { min, max, value } = currentMode().physics[key];
     const el = document.getElementById(key);
     const num = document.getElementById(`${key}-val`);
     el.min = num.min = String(min);
