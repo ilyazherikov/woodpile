@@ -34,7 +34,7 @@ import { MODES, currentMode } from './modes/index.js';
 // fontkit (ESM, browser-ready): parses fonts, shapes text, and —
 // crucially — produces variation-applied glyph outlines. Vendored as a
 // self-contained bundle (see vendor/LICENSES.md), so no CDN is involved.
-import * as fontkitNS from './vendor/fontkit.mjs';
+import * as fontkitNS from '../vendor/fontkit.mjs';
 const fontkit = fontkitNS.default || fontkitNS;
 
 let fontFaceUrl = null;     // blob URL backing the @font-face

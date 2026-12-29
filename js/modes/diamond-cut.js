@@ -38,8 +38,8 @@ function loadScript(src) {
 export function loadCutter() {
   loading ??= (async () => {
     await Promise.all([
-      loadScript('../vendor/paper/paper-core.min.js'),
-      loadScript('../vendor/poly-decomp/decomp.min.js'),
+      loadScript('../../vendor/paper/paper-core.min.js'),
+      loadScript('../../vendor/poly-decomp/decomp.min.js'),
     ]);
     if (!window.paper || !window.decomp) throw new Error('Diamond libraries are missing');
     // A project without an element: paper.js keeps a private 1x1 canvas that is

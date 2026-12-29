@@ -29,7 +29,7 @@ export function loadFreeType() {
   if (!ftPromise) {
     ftPromise = (async () => {
       const t0 = performance.now();
-      const mod = await import('./vendor/freetype/index.mjs');
+      const mod = await import('../vendor/freetype/index.mjs');
       const inst = await mod.default(); // fetches freetype.wasm next to the module
       FT = mod.FT;
       ftSetVar = inst.module.cwrap('FT_Set_Var_Design_Coordinates', 'number', ['number', 'number', 'number']);
