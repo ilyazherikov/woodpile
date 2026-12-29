@@ -172,16 +172,21 @@ export function createDiagonalTidier(ft, FT, face) {
         // Hinted stems fill whole dots exactly. Within this limit they keep
         // covering the same number of dot centres.
         if (vertical && Math.abs(shift) >= UNIT / 2 - Math.abs(thicker) / 2) continue;
-        let bitmap = monoBitmap(glyphId, HINTED, shift, thicker);
+        const rendered = monoBitmap(glyphId, HINTED, shift, thicker);
         // Same top and bottom row as hinted, or the letters won't line up.
-        if (bitmap.rows.length !== hinted.rows.length || bitmap.top !== hinted.top) continue;
-        bitmap = withHintedMarks(bitmap, hinted);
-        const cost = COST.thickness * dotThickness(bitmap.rows).reduce((sum, t) => sum + Math.abs(t - target), 0)
-          + (symmetric ? COST.asymmetry * asymmetry(bitmap.rows) : 0)
-          + COST.fidelity * infidelity(bitmap, ink)
-          + COST.extent * edgeMoves(bitmap, hinted)
-          + COST.change * (Math.abs(shift) + Math.abs(thicker));
-        if (cost < bestCost) { best = bitmap; bestCost = cost; }
+        if (rendered.rows.length !== hinted.rows.length || rendered.top !== hinted.top) continue;
+        const bitmap = withHintedMarks(rendered, hinted);
+        // A symmetric letter may not come out symmetric in any position, so
+        // each of its halves mirrored is a variant too.
+        const variants = symmetric ? [bitmap, ...mirroredHalves(bitmap)] : [bitmap];
+        for (const variant of variants) {
+          const cost = COST.thickness * dotThickness(variant.rows).reduce((sum, t) => sum + Math.abs(t - target), 0)
+            + (symmetric ? COST.asymmetry * asymmetry(variant.rows) : 0)
+            + COST.fidelity * infidelity(variant, ink)
+            + COST.extent * edgeMoves(variant, hinted)
+            + COST.change * (Math.abs(shift) + Math.abs(thicker));
+          if (cost < bestCost) { best = variant; bestCost = cost; }
+        }
       }
     }
     return best;
@@ -246,6 +251,16 @@ function asymmetry(rows, shift = 0) {
     }
   }
   return dots;
+}
+
+// The left half with its mirror image, and the same for the right half.
+function mirroredHalves({ rows, left, top }) {
+  const last = rows[0].length - 1;
+  const mirrored = (keep) => ({
+    rows: rows.map((row) => row.map((_, x) => row[keep(x) ? x : last - x])),
+    left, top,
+  });
+  return [mirrored((x) => x <= last / 2), mirrored((x) => x >= last / 2)];
 }
 
 // How far the left and right edges are from another bitmap's, in dots.
