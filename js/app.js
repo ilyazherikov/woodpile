@@ -58,7 +58,7 @@ const PHYSICS_DEFAULTS = {
     decimals: 0,
     perMode: true,
   },
-  spin: { value: 0.8, decimals: 2 },
+  spin: { value: 0.35, decimals: 2 },
 };
 
 // Default value of a physics control in the current fill mode.

@@ -24,6 +24,10 @@ const FORCE_K = 0.0009;  // base cursor force (per unit speed, per mass)
 // as far as line-segment ends visibly move (~24 px mean at the default
 // Cursor force 0.2 / Air resistance 0.4; measured on the same text).
 const CIRCLE_FORCE_K = 0.00225;
+// Spin slider value (0-1) -> inertia multiplier: more spin = less resistance
+// to rotation. Rotation grows smoothly from none, as the square of the value:
+// 0 -> Infinity (never rotates), 0.35 (default) -> ~0.8, 1 -> 0.1.
+const spinToInertia = (spin) => (spin > 0 ? 0.1 / (spin * spin) : Infinity);
 // Push radius (how close the cursor must be to push a body) is not a
 // constant: it's config.brushSize, read live like mouseForceScale.
 
@@ -65,10 +69,10 @@ export function initPhysics(items, cfg, shape = 'rect') {
     body.dimH = r.h;
     // Remember the natural inertia as a baseline; the spin multiplier
     // is always applied from this value (setInertia is absolute, not
-    // relative). Lower spin -> off-center hits rotate more readily;
+    // relative). Higher spin -> off-center hits rotate more readily;
     // mass and linear motion are unaffected.
     body._baseInertia = body.inertia;
-    Body.setInertia(body, body._baseInertia * config.spin);
+    Body.setInertia(body, body._baseInertia * spinToInertia(config.spin));
     return body;
   });
 
@@ -142,7 +146,7 @@ function makePoly(item) {
   const body = parts.length === 1 ? parts[0] : Body.create({ ...options, parts });
   body.visual = item.visual;
   body._baseInertia = body.inertia; // see the rectangles in initPhysics
-  Body.setInertia(body, body._baseInertia * config.spin);
+  Body.setInertia(body, body._baseInertia * spinToInertia(config.spin));
   return body;
 }
 
@@ -176,8 +180,8 @@ export function updatePhysics() {
 }
 
 // Live-update a per-body property on every active body. Handles
-// frictionAir | restitution | friction (via Body.set) and spin (an
-// inertia multiplier applied from each body's stored baseline; ignored
+// frictionAir | restitution | friction (via Body.set) and spin (turned
+// into an inertia multiplier, applied from each body's stored baseline; ignored
 // for circles, whose inertia must stay Infinity). The config value is
 // always updated. No-op on the bodies if physics isn't running.
 export function setBodyProperty(prop, value) {
@@ -187,7 +191,9 @@ export function setBodyProperty(prop, value) {
   if (prop === 'spin' && shapeKind === 'circle') return;
   for (const body of bodies) {
     if (prop === 'spin') {
-      Body.setInertia(body, body._baseInertia * value);
+      Body.setInertia(body, body._baseInertia * spinToInertia(value));
+      // Infinite inertia only blocks new rotation; stop what's already turning.
+      if (value === 0) Body.setAngularVelocity(body, 0);
     } else {
       Body.set(body, { [prop]: value });
     }
@@ -279,7 +285,8 @@ export function restoreState(snapshot) {
     Body.setPosition(b, { x: s.x, y: s.y });
     Body.setAngle(b, s.angle);
     Body.setVelocity(b, { x: s.vx, y: s.vy });
-    Body.setAngularVelocity(b, s.av);
+    // Spin 0 (or a circle): undo must not bring rotation back.
+    Body.setAngularVelocity(b, b.inertia === Infinity ? 0 : s.av);
   }
 }
 
