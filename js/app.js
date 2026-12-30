@@ -30,6 +30,7 @@ import {
   initAxes, buildAxisSliders, updateFontInstance, applyVariationCSS, resetAxesToDefaults,
 } from './axes.js';
 import { MODES, currentMode } from './modes/index.js';
+import { initRecording, setRecordingAvailable, captureFrame } from './recording.js';
 
 // fontkit (ESM, browser-ready): parses fonts, shapes text, and —
 // crucially — produces variation-applied glyph outlines. Vendored as a
@@ -167,6 +168,8 @@ const sketch = (p) => {
     const bodies = physicsActive ? getBodies() : null;
     if (bodies) currentMode().drawBodies(p, bodies);
     else currentMode().draw(p);
+    // Before the brush ring: the ring must not get into the video.
+    if (physicsActive) captureFrame(p.drawingContext.canvas);
     if (physicsActive && pointerOverCanvas) drawBrushRing(p);
     if (DEBUG_GRID) drawPerfOverlay(p, bodies ? bodies.length : 0);
   };
@@ -221,6 +224,7 @@ const sketch = (p) => {
 };
 
 shared.p5 = new p5(sketch);
+initRecording(() => shared.p5.drawingContext.canvas);
 
 // =========================================================
 // Undo (Cmd/Ctrl+Z) / Redo (Cmd/Ctrl+Shift+Z) for drag actions.
@@ -769,6 +773,7 @@ function expandInto(items, shape) {
   modeSwitchButtons().forEach((b) => (b.disabled = false)); // see modeSwitchButtons
   setTier2Enabled(true);
   showStep(2); // collapse Step 1 (with go-back strip), open Step 2
+  setRecordingAvailable(true);
 }
 
 // Undo the expand and return to Step 1: tear the physics bodies down,
@@ -790,6 +795,7 @@ function returnToStep1() {
   setTier1Enabled(true);
   setTier2Enabled(false);
   showStep(1);
+  setRecordingAvailable(false);
 }
 
 // "Go back to text settings" (blue strip on the collapsed Step 1).
