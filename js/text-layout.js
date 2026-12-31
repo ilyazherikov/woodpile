@@ -173,8 +173,8 @@ export function fitsVertically(text) {
 // ---- Text frame: how the text follows the window size ----
 //
 // The text frame is the area the text is laid out in, without padding.
-// Normally it is exactly the canvas area. Resizing the window scales the
-// font size with it, both ways, measured from `fontBase`: the size the
+// Normally it is exactly the canvas area. Resizing the window or changing
+// the font fits the font size to it, both ways, from `fontBase`: the size the
 // user last set and the frame it was set in. Always scaling from there
 // (never from the previous step) means no rounding builds up, and going
 // back to the old window size gives the old font size.
@@ -232,13 +232,20 @@ export function syncTextareaFrame() {
   textInput.style.height = `calc(100% + ${h - canvasH}px)`;
 }
 
-// Fit state.fontSize (within min..max) and the frame to the current canvas
-// size. Returns false if the canvas hasn't changed. Doesn't edit the text,
-// rebuild the pattern or update the font size controls.
-export function scaleTextToCanvas(min, max) {
+// Has the canvas changed since the text was last fitted to it?
+export function canvasChanged() {
   const { canvasW, canvasH } = getTextFrame();
   const area = canvasArea();
-  if (area.w === canvasW && area.h === canvasH) return false;
+  return area.w !== canvasW || area.h !== canvasH;
+}
+
+// Fit state.fontSize (within min..max) and the frame to the current canvas
+// and font, starting from fontBase. So a wide font shrinks the text, and a
+// narrower one brings it back, up to the size the user set. Doesn't edit the
+// text, rebuild the pattern or update the font size controls.
+export function fitTextToCanvas(min, max) {
+  getTextFrame(); // makes sure fontBase is set
+  const area = canvasArea();
 
   // The tighter side decides, so text that fitted keeps fitting.
   const scale = Math.min(area.w / fontBase.w, area.h / fontBase.h);
@@ -251,8 +258,8 @@ export function scaleTextToCanvas(min, max) {
     canvasW: area.w, canvasH: area.h,
   };
 
-  // Text typed after fontBase was set may need more room than it had
-  // there: then take the largest size that fits.
+  // Text typed after fontBase was set, or a wider font, may need more room
+  // than there was: then take the largest size that fits.
   if (!textFits(state.fontSize, state.lineHeightPct)) {
     state.fontSize = largestFitting(
       min, state.fontSize - 1, (size) => textFits(size, state.lineHeightPct), min
@@ -262,7 +269,6 @@ export function scaleTextToCanvas(min, max) {
     textFrame.h = Math.max(textFrame.h, layoutLines(textInput.value).height);
   }
   syncTextareaFrame();
-  return true;
 }
 
 // Largest whole number in lo..hi for which fits(n) is true, or `none`.
