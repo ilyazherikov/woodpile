@@ -223,13 +223,49 @@ function textFrameOffsetX() {
   return state.align === 'right' ? -extra : 0;
 }
 
-// Lay the transparent textarea over the frame, so the caret stays with
-// the drawn glyphs. Call after the frame or the alignment changes.
+// Distance from the top of a line to its baseline, as the browser lays out the
+// textarea: it puts half of the line spacing above the glyphs. Measured
+// rather than computed, because browsers don't all take the font's ascent and
+// descent from the same table fontkit does.
+function browserBaseline() {
+  const mirror = getLineMirror();
+  mirror.style.fontFamily = getComputedStyle(textInput).fontFamily;
+  mirror.style.fontSize = state.fontSize + 'px';
+  mirror.style.lineHeight = String(state.lineHeightPct / 100);
+  // An empty inline-block stands on the baseline.
+  const probe = document.createElement('span');
+  probe.style.cssText = 'display: inline-block; width: 0; height: 0;';
+  mirror.appendChild(probe);
+  const y = probe.getBoundingClientRect().bottom - mirror.getBoundingClientRect().top;
+  probe.remove();
+  return y;
+}
+
+// Distance from the top of the frame to the first baseline on the canvas.
+// It doesn't depend on the line height.
+function canvasBaseline() {
+  const upm = shared.fontInstance.unitsPerEm || shared.font.unitsPerEm;
+  return (shared.fontInstance.ascent * state.fontSize) / upm;
+}
+
+// Lay the transparent textarea over the frame and shift its text onto the
+// drawn glyphs, so the caret, the selection and clicks match them. Call after
+// the frame, alignment, font, size, line height or axes change.
 export function syncTextareaFrame() {
   const { w, h, canvasW, canvasH } = getTextFrame();
+  const shift = shared.fontInstance ? canvasBaseline() - browserBaseline() : 0;
+  // Down: more padding. Up: move the whole field. Either way it still covers
+  // the canvas, so a click anywhere reaches it.
+  const down = Math.max(0, shift);
+  const up = Math.max(0, -shift);
   textInput.style.left = textFrameOffsetX() + 'px';
+  textInput.style.top = -up + 'px';
+  textInput.style.paddingTop = getCanvasPadding() + down + 'px';
   textInput.style.width = `calc(100% + ${w - canvasW}px)`;
-  textInput.style.height = `calc(100% + ${h - canvasH}px)`;
+  // With a tight line height the caret is taller than its line and hangs
+  // below the last one by `down`: the second `down` leaves room for it, or
+  // the field would scroll away from the glyphs.
+  textInput.style.height = `calc(100% + ${h - canvasH + up + 2 * down}px)`;
 }
 
 // Has the canvas changed since the text was last fitted to it?
@@ -316,7 +352,7 @@ export function placeLines() {
   const { lines, lineHeight } = layoutLines(textInput.value);
   const upm = shared.fontInstance.unitsPerEm || shared.font.unitsPerEm;
   const scale = state.fontSize / upm;
-  const firstBaseline = margin + shared.fontInstance.ascent * scale;
+  const firstBaseline = margin + canvasBaseline();
 
   // Each line's X origin is offset by its rendered width vs the available
   // width so the block aligns left / center / right. widthPx() measures

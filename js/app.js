@@ -92,9 +92,11 @@ const modePhysicsValues = Object.fromEntries(
 // =========================================================
 
 // Rebuild the current mode's pattern from the text, font, size, axes and
-// shape settings.
+// shape settings, and keep the caret on the glyphs.
 function rebuildPattern() {
-  if (shared.fontInstance) currentMode().rebuild();
+  if (!shared.fontInstance) return;
+  syncTextareaFrame();
+  currentMode().rebuild();
 }
 
 // Debug overlay (DEBUG_GRID): frames per second (smoothed) and the
@@ -614,7 +616,6 @@ function resetTier1Params() {
   document.querySelectorAll('#align-selector .seg-item')
     .forEach((b) => b.classList.toggle('selected', b.dataset.align === 'left'));
   textInput.style.textAlign = 'left';
-  syncTextareaFrame();
 
   // Font size and line height are reset THROUGH their sliders' own
   // 'input' handlers, never by assigning state directly: only the
@@ -848,7 +849,6 @@ document.querySelectorAll('#align-selector .seg-item').forEach((btn) => {
     document.querySelectorAll('#align-selector .seg-item')
       .forEach((b) => b.classList.toggle('selected', b === btn));
     textInput.style.textAlign = align; // keep the caret with the glyphs
-    syncTextareaFrame();
     rebuildPattern();
   });
 });
