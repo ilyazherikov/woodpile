@@ -41,10 +41,11 @@ const fontkit = fontkitNS.default || fontkitNS;
 let fontFaceUrl = null;     // blob URL backing the @font-face
 
 // Slider id -> { value, decimals } for the physics controls. The single
-// source of truth for physics defaults: physicsConfig below, "Go to
-// physics" and the "Reset settings" handler all read from here.
+// source of truth for physics defaults: physicsConfig below and the
+// "Reset settings" handler read from here.
 // Entries marked `perMode` get their { min, max, value } from the current
-// mode's `physics` instead; "Go to physics" applies them.
+// mode's `physics` instead, and every mode remembers its own setting
+// (see modePhysicsValues).
 const PHYSICS_DEFAULTS = {
   frictionAir: { value: 0.4, decimals: 2 },
   restitution: { value: 0.3, decimals: 1 },
@@ -74,6 +75,16 @@ function physicsDefault(key) {
 // reassigned.
 const physicsConfig = Object.fromEntries(
   Object.keys(PHYSICS_DEFAULTS).map((key) => [key, physicsDefault(key)])
+);
+
+// What the per-mode controls are set to in each fill mode:
+// { mode: { key: value } }. Starts at the defaults; only the sliders and
+// "Reset settings" change it, so the values survive going back to Step 1.
+const perModeKeys = Object.keys(PHYSICS_DEFAULTS).filter((key) => PHYSICS_DEFAULTS[key].perMode);
+const modePhysicsValues = Object.fromEntries(
+  Object.entries(MODES).map(([name, mode]) => [
+    name, Object.fromEntries(perModeKeys.map((key) => [key, mode.physics[key].value])),
+  ])
 );
 
 // =========================================================
@@ -983,7 +994,8 @@ exportBtn.addEventListener('click', () => {
 function setPhysicsValue(key, value) {
   const decimals = PHYSICS_DEFAULTS[key].decimals;
   document.getElementById(`${key}-val`).value = value.toFixed(decimals);
-  if (key === 'mouseForceScale' || key === 'brushSize') {
+  if (PHYSICS_DEFAULTS[key].perMode) {
+    modePhysicsValues[state.mode][key] = value; // remembered for the next run
     physicsConfig[key] = value; // read live by applyMouseForce
   } else {
     setBodyProperty(key, value); // apply to live bodies + update config
@@ -1008,13 +1020,13 @@ function resetPhysicsToDefaults() {
   });
 }
 
-// Apply the current fill mode's range and default to the per-mode
+// Apply the current fill mode's range and remembered value to the per-mode
 // physics controls (slider + its number field; the number field's
 // clamping reads the slider's min/max). Called by "Go to physics".
 function applyModePhysicsSettings() {
-  Object.entries(PHYSICS_DEFAULTS).forEach(([key, def]) => {
-    if (!def.perMode) return;
-    const { min, max, value } = currentMode().physics[key];
+  perModeKeys.forEach((key) => {
+    const { min, max } = currentMode().physics[key];
+    const value = modePhysicsValues[state.mode][key];
     const el = document.getElementById(key);
     const num = document.getElementById(`${key}-val`);
     el.min = num.min = String(min);
