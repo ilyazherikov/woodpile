@@ -23,7 +23,7 @@ import {
 } from './font-picker.js';
 import {
   textFits, fitsVertically, truncateToFit, largestFitting,
-  setFontBase, resetTextFrame, syncTextareaFrame, scaleTextToCanvas,
+  setFontBase, resetTextFrame, syncTextareaFrame, canvasChanged, fitTextToCanvas,
 } from './text-layout.js';
 import { paintRangeFill, wireNumberInput, syncNumberDisabled } from './controls.js';
 import {
@@ -524,9 +524,11 @@ async function loadFontFile(file, { label } = {}) {
     setColorControlsEnabled(true);
     textInput.hidden = false;
     textInput.style.fontFamily = "'UploadedFont', sans-serif";
-    textInput.style.fontSize = state.fontSize + 'px';
     textInput.style.textAlign = state.align; // caret follows the alignment
     applyVariationCSS();
+    // The new font may be wider: without this the text would run off the
+    // canvas, and the next keystroke would delete what doesn't fit.
+    fitText();
     textInput.focus();
     rebuildPattern();
     return true;
@@ -662,9 +664,15 @@ function syncFontSizeUI() {
   paintRangeFill(fontSizeInput);
 }
 
-// The window changed: scale the font size and the text frame with it.
+// Scale the font size and the text frame so the text fits the canvas.
+function fitText() {
+  fitTextToCanvas(Number(fontSizeInput.min), Number(fontSizeInput.max));
+  syncFontSizeUI();
+}
+
+// The window may have changed: refit the text only if it did.
 function fitTextToWindow() {
-  if (scaleTextToCanvas(Number(fontSizeInput.min), Number(fontSizeInput.max))) syncFontSizeUI();
+  if (canvasChanged()) fitText();
 }
 
 fontSizeInput.addEventListener('input', () => {
@@ -683,7 +691,9 @@ fontSizeInput.addEventListener('input', () => {
   } else {
     state.fontSize = requested;
   }
-  if (state.fontSize !== current) setFontBase();
+  // Also when the user picks the size it already had after a refit, but not
+  // when the size was only clamped back to where it was.
+  if (state.fontSize !== current || requested === current) setFontBase();
   syncFontSizeUI(); // reflects any clamp snap-back
   rebuildPattern();
 });
