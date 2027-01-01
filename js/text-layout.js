@@ -7,13 +7,26 @@ import { state, shared, getCanvasPadding } from './state.js';
 
 const textInput = document.getElementById('text-input');
 
+// Shape `str` with the current font: a fontkit glyph run.
+// Some fonts make fontkit give a combining mark the font lacks no width. Its
+// placeholder (glyph 0) is then drawn over the next letter, and the caret drifts
+// off the glyphs, so the placeholder gets its own width back.
+export function shapeText(str) {
+  const run = shared.fontInstance.layout(str);
+  run.glyphs.forEach((glyph, i) => {
+    const pos = run.positions[i];
+    if (glyph.id === 0 && pos.xAdvance === 0) pos.xAdvance = glyph.advanceWidth;
+  });
+  return run;
+}
+
 // Rendered width of `str` in canvas px at `size`, from the font's own
 // glyph metrics. Used for the per-line alignment offset (center/right),
 // so the offset matches the glyphs fontkit actually draws.
 export function widthPx(str, size) {
   if (!str) return 0;
   const upm = shared.fontInstance.unitsPerEm || shared.font.unitsPerEm;
-  return (shared.fontInstance.layout(str).advanceWidth * size) / upm;
+  return (shapeText(str).advanceWidth * size) / upm;
 }
 
 // ---- Line breaking: the browser is the single source of truth ----
@@ -385,7 +398,7 @@ export function eachGlyphOutline(addGlyph) {
 // that has an outline. Glyph paths are in font units, y-up; `tf` maps
 // them to canvas px (scale by `scale`, flip y about the baseline).
 function addLineOutlines(text, originX, baselineY, scale, addGlyph) {
-  const run = shared.fontInstance.layout(text);
+  const run = shapeText(text);
   let penX = 0;
   for (let i = 0; i < run.glyphs.length; i++) {
     const glyph = run.glyphs[i];
