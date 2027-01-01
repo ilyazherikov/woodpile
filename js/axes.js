@@ -6,6 +6,7 @@ import { state, shared } from './state.js';
 import { textFits, largestFitting } from './text-layout.js';
 import { numberPairs, paintRangeFill, wireNumberInput } from './controls.js';
 import { applyFreeTypeAxes } from './freetype.js';
+import { syncMissingGlyph } from './missing-glyph.js';
 
 const axesContainer = document.getElementById('axes-container');
 const textInput = document.getElementById('text-input');
@@ -145,6 +146,7 @@ export function updateFontInstance() {
   if (!shared.font) { shared.fontInstance = null; return; }
   const hasAxes = shared.font.variationAxes && Object.keys(shared.font.variationAxes).length;
   shared.fontInstance = hasAxes ? shared.font.getVariation(state.axes) : shared.font;
+  syncMissingGlyph();
   applyFreeTypeAxes(); // keep the FreeType face on the same instance
 }
 
