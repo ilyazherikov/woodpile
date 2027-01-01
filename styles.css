@@ -752,6 +752,9 @@ input:disabled {
   color: transparent;
   caret-color: var(--caret-color, #070707);
   font-family: 'UploadedFont', 'MissingGlyph', sans-serif;
+  /* Safari ignores an "opsz" axis set to its default and picks its own by
+     font size, so the caret would drift off the drawn letters. */
+  font-optical-sizing: none;
   /* font-size + line-height are set inline from TEXT_DEFAULTS on init,
      then kept in sync by the size / line-height sliders. */
   resize: none;
