@@ -98,6 +98,7 @@ function rebuildPattern() {
   if (!shared.fontInstance) return;
   syncTextareaFrame();
   currentMode().rebuild();
+  syncExpandBtn(); // the text may have become empty, or stopped being empty
 }
 
 // Debug overlay (DEBUG_GRID): frames per second (smoothed) and the
@@ -422,9 +423,11 @@ function setTier1Enabled(en) {
   syncExpandBtn();
   syncNumberDisabled();
 }
-// "Go to physics" follows Tier 1, and the mode can hold it back.
+// "Go to physics" follows Tier 1, needs at least one character that isn't
+// whitespace, and the mode can hold it back.
 function syncExpandBtn() {
-  expandBtn.disabled = !shared.font || state.expanded || !currentMode().canExpand();
+  expandBtn.disabled = !shared.font || state.expanded || !textInput.value.trim() ||
+    !currentMode().canExpand();
 }
 function setTier2Enabled(en) {
   physicsInputs.forEach((i) => (i.disabled = !en));
