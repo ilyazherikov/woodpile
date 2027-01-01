@@ -51,7 +51,7 @@ export function widthPx(str, size) {
 // NOT copied — see layoutLinesAtSize().
 const MIRROR_COPIED_PROPS = [
   'font-family', 'font-weight', 'font-style', 'font-stretch',
-  'font-kerning', 'font-feature-settings', 'font-variant',
+  'font-kerning', 'font-optical-sizing', 'font-feature-settings', 'font-variant',
   'letter-spacing', 'word-spacing', 'text-transform', 'text-rendering',
   'white-space', 'word-break', 'overflow-wrap', 'line-break', 'hyphens',
   'tab-size',
