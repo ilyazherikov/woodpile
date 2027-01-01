@@ -775,11 +775,27 @@ modeButtons.forEach((btn) => {
   });
 });
 
+// Tabs become plain spaces: the textarea stretches a tab to the next tab
+// stop, the canvas can't, and the caret would drift off the glyphs. On paste
+// the replacement goes through execCommand so that Ctrl/Cmd+Z keeps working;
+// the input listener below catches the other routes (e.g. drag and drop).
+const tabsToSpaces = (text) => text.replace(/\t/g, ' ');
+textInput.addEventListener('paste', (e) => {
+  const text = e.clipboardData?.getData('text/plain') ?? '';
+  if (!text.includes('\t')) return;
+  if (document.execCommand('insertText', false, tabsToSpaces(text))) e.preventDefault();
+});
+
 // Text input: never delete already-accepted text on vertical overflow.
 // A fitting value is accepted as-is; an overflowing one (an overflowing
 // keystroke, or a large paste) is truncated to the maximum prefix that
 // fits, and the caret is clamped into the shorter text.
 textInput.addEventListener('input', () => {
+  if (textInput.value.includes('\t')) {
+    const { selectionStart, selectionEnd } = textInput;
+    textInput.value = tabsToSpaces(textInput.value); // same length: caret stays valid
+    textInput.setSelectionRange(selectionStart, selectionEnd);
+  }
   const val = textInput.value;
   if (!fitsVertically(val)) {
     const caret = textInput.selectionStart;
