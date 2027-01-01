@@ -1,6 +1,6 @@
-# Third-party licenses — vendor/fontkit.mjs, vendor/freetype/, vendor/paper/, vendor/poly-decomp/, vendor/mediabunny/
+# Third-party licenses — vendor/fontkit.mjs, vendor/freetype/, vendor/paper/, vendor/poly-decomp/, vendor/mediabunny/, vendor/p5/, vendor/matter/, vendor/coloris/
 
-Five vendored components: **fontkit** (directly below), **FreeType** (section “vendor/freetype/”), **Paper.js**, **poly-decomp** and **Mediabunny** (the last three sections).
+Eight vendored components: **fontkit** (directly below), **FreeType** (section “vendor/freetype/”), **Paper.js**, **poly-decomp**, **Mediabunny**, **p5.js**, **Matter.js** and **Coloris** (the last six sections).
 
 `fontkit.mjs` is a single-file esbuild bundle of fontkit 2.0.4 and the npm packages below (the exact set esbuild pulled in, from its metafile). Licenses were read from each package's own files on 2026-11-01. All are permissive.
 
@@ -1226,4 +1226,78 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
+```
+
+---
+
+# vendor/p5/ — p5.js 1.9.4
+
+`p5.min.js` is the unmodified `lib/p5.min.js` from the npm package p5@1.9.4 (https://registry.npmjs.org/p5/-/p5-1.9.4.tgz). It is a separate classic script, so it can be replaced with another build of the library.
+
+## p5@1.9.4 (LGPL-2.1)
+
+Full licence text: [p5/licenses/p5-LGPL-2.1.txt](p5/licenses/p5-LGPL-2.1.txt) (the package's `license.txt`). Source code for this version: https://github.com/processing/p5.js/tree/v1.9.4
+
+---
+
+# vendor/matter/ — Matter.js 0.19.0
+
+`matter.min.js` is the unmodified `build/matter.min.js` from the npm package matter-js@0.19.0.
+
+## matter-js@0.19.0 (MIT)
+
+```
+The MIT License (MIT)
+
+Copyright (c) Liam Brummitt and contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+---
+
+# vendor/coloris/ — Coloris 0.25.0
+
+`coloris.min.js` and `coloris.min.css` are the unmodified `dist/` files from https://github.com/mdbassit/Coloris at tag v0.25.0.
+
+## Coloris@0.25.0 (MIT)
+
+```
+MIT License
+
+Copyright (c) 2021 Mohammed Bassit
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```

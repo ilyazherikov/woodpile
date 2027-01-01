@@ -12,9 +12,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
 
   <!-- Coloris colour picker (background + text fields) -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/mdbassit/Coloris@v0.25.0/dist/coloris.min.css"
-        integrity="sha384-DY3umZptOgjUNshBFbvu1+3RVFPoD1/CgGcc1yyJ77/aFOJ7jtN4BORnz/D/xF0n"
-        crossorigin="anonymous"/>
+  <link rel="stylesheet" href="vendor/coloris/coloris.min.css"/>
 
   <!-- ====================== Styles ====================== -->
   <link rel="stylesheet" href="styles.css">
@@ -473,16 +471,10 @@
     </div>
   </div>
 
-  <!-- ====================== CDN libraries ====================== -->
-  <script src="https://cdn.jsdelivr.net/npm/p5@1.9.4/lib/p5.min.js"
-          integrity="sha384-6Twx1hAeKnwfOYJAHtYeJETRiGD5pRPkjjh0pVbG1QoesncjOpw5e75Y1kOkXeRI"
-          crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/npm/matter-js@0.19.0/build/matter.min.js"
-          integrity="sha384-OqQP3UcU7efkEYDRjGmQou2uEvzGFGRtwdYXTjnupeB9cWogSgQ4BOhyklFBYbBR"
-          crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/gh/mdbassit/Coloris@v0.25.0/dist/coloris.min.js"
-          integrity="sha384-olpkBKjEFqOOAAUzqL1y4xnKDCVmmXNaoRDWmHnRTutomMnUySX9hqDgVQVcvMdc"
-          crossorigin="anonymous"></script>
+  <!-- ====================== Libraries (vendored, see vendor/LICENSES.md) ====================== -->
+  <script src="vendor/p5/p5.min.js"></script>
+  <script src="vendor/matter/matter.min.js"></script>
+  <script src="vendor/coloris/coloris.min.js"></script>
 
   <!-- ====================== App (ES module) ====================== -->
   <script type="module" src="js/app.js"></script>
