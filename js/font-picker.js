@@ -602,12 +602,20 @@ fontPicker.addEventListener('pointerenter', () => {
   loadFontIndex().then((idx) => { fontIndex = idx; }).catch(() => {});
 }, { once: true });
 
-fontSearch.addEventListener('focus', () => {
+function startSearch() {
   searchQuery = '';
-  justFocused = true;
   hideNotice();
   fontSearch.select();       // typing replaces the current font's name
   updateResults();
+}
+fontSearch.addEventListener('focus', () => {
+  justFocused = true;
+  startSearch();
+});
+// Picking a font closes the list but leaves the field focused, so the next
+// click brings no 'focus' event: open the list from the click itself.
+fontSearch.addEventListener('click', () => {
+  if (!isOpen) startSearch();
 });
 // A mouse click would otherwise drop the selection again on mouseup.
 fontSearch.addEventListener('mouseup', (e) => {
