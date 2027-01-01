@@ -298,16 +298,19 @@ window.addEventListener('keydown', (e) => {
   applyStep(from, to);
 });
 
-// Cmd+Shift+.  / Cmd+Shift+,  nudge the font size by ±1px (Figma/Adobe).
+// Cmd/Ctrl+Shift+.  / Cmd/Ctrl+Shift+,  nudge the font size by ±1px
+// (Figma/Adobe). Ctrl+Alt is left alone: that is how Windows reports AltGr,
+// which types characters.
 // Drives the slider exactly like a manual drag — set its value and
 // dispatch 'input' — so the existing handler's overflow clamp, number-
 // field sync and slider-fill repaint all apply, with nothing duplicated.
 window.addEventListener('keydown', (e) => {
-  if (!(e.metaKey && e.shiftKey)) return;
-  // The Cmd+Shift combo already disambiguates from plain typing, so the
+  const mod = e.metaKey || (e.ctrlKey && !e.altKey);
+  if (!(mod && e.shiftKey)) return;
+  // The Cmd/Ctrl+Shift combo already disambiguates from plain typing, so the
   // shortcut works while the cursor is in the canvas text field (like
   // Figma/Illustrator). Only skip a hex colour field, where a stray
-  // Cmd+Shift shouldn't nudge the slider mid-edit.
+  // Cmd/Ctrl+Shift shouldn't nudge the slider mid-edit.
   if (document.activeElement?.classList?.contains('hex-input')) return;
   if (fontSizeInput.disabled) return;
 
@@ -1029,14 +1032,39 @@ function discardUnfinishedColor() {
   return true;
 }
 
+// A field left with text that isn't a colour goes back to the colour in use.
+function dropInvalidHex(hexInput) {
+  if (!normalizeHex(hexInput.value)) hexInput.value = colorOf(hexInput);
+}
+const colorOf = (hexInput) => (hexInput === bgHex ? state.bgColor : state.textColor);
+
+// The picker has a code field of its own. Coloris turns anything it can't
+// read there into black, even a code without the #, so its text is corrected
+// before Coloris sees it (capture phase).
+let pickerField = null; // the last field whose picker was opened
+document.addEventListener('change', (e) => {
+  if (e.target.id !== 'clr-color-value' || !pickerField) return;
+  const typed = e.target.value;
+  const hex = normalizeHex(typed);
+  if (hex) e.target.value = hex;
+  else if (!CSS.supports('color', typed)) e.target.value = colorOf(pickerField);
+}, true);
+
 for (const [hexInput, apply] of [[bgHex, applyBg], [textHex, applyText]]) {
   // While the picker is open, its 'close' ends the step. Coloris may still
   // send the last value after that, followed by a 'change'.
   const endTyping = () => { if (!openHexField) commitColorStep(); };
   hexInput.addEventListener('input', () => { beginColorStep(); apply(); });
-  hexInput.addEventListener('change', () => { beginColorStep(); apply(); endTyping(); });
-  hexInput.addEventListener('blur', endTyping);
-  hexInput.addEventListener('open', () => { openHexField = hexInput; });
+  hexInput.addEventListener('change', () => {
+    beginColorStep();
+    apply();
+    dropInvalidHex(hexInput);
+    endTyping();
+  });
+  hexInput.addEventListener('blur', () => { dropInvalidHex(hexInput); endTyping(); });
+  // Runs before Coloris's own click handler, so the picker opens on a real colour.
+  hexInput.addEventListener('click', () => dropInvalidHex(hexInput));
+  hexInput.addEventListener('open', () => { openHexField = pickerField = hexInput; });
   hexInput.addEventListener('close', () => { openHexField = null; commitColorStep(); });
 }
 
