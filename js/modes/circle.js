@@ -4,7 +4,7 @@
 // hinted glyph bitmaps. See modes/index.js for what each member of `circle` does.
 // =============================================================
 import { state, shared, DEBUG_GRID } from '../state.js';
-import { getTextFrame, placeLines } from '../text-layout.js';
+import { getTextFrame, placeLines, shapeText } from '../text-layout.js';
 import {
   loadFreeType, syncFreeTypeFace, disposeFreeTypeFace, getHintedGlyph,
   freeTypeReady, freeTypeFailed, hasFreeTypeFace, freeTypeFaceFailed,
@@ -183,7 +183,7 @@ function ensureFreeType() {
 // baselineRow - top + r); cells collect in `cells` (a Set, so
 // overlapping bitmaps union).
 function addLineHintedCells(text, originX, baselineRow, scale, step, ppem, cells) {
-  const run = shared.fontInstance.layout(text);
+  const run = shapeText(text);
   const toCells = (fu) => Math.round((fu * scale) / step); // font units -> whole cells
   let penX = 0;
   let prev = null; // { col, bm, kern } of the previous glyph inside the current word
