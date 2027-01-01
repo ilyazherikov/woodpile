@@ -29,6 +29,7 @@ import { paintRangeFill, wireNumberInput, syncNumberDisabled } from './controls.
 import {
   initAxes, buildAxisSliders, updateFontInstance, applyVariationCSS, resetAxesToDefaults,
 } from './axes.js';
+import { loadMissingGlyph } from './missing-glyph.js';
 import { MODES, currentMode } from './modes/index.js';
 import { initRecording, setRecordingAvailable, captureFrame } from './recording.js';
 
@@ -532,7 +533,10 @@ async function loadFontFile(file, { label } = {}) {
     // gracefully and the next rebuild picks the font up.
     try {
       void document.documentElement.offsetHeight;
-      await document.fonts.load(`${state.fontSize}px "UploadedFont"`);
+      await Promise.all([
+        document.fonts.load(`${state.fontSize}px "UploadedFont"`),
+        loadMissingGlyph(),
+      ]);
     } catch (err) { /* see above */ }
 
     // First load: move the picker off the canvas overlay into the left
@@ -549,7 +553,7 @@ async function loadFontFile(file, { label } = {}) {
     setTier1Enabled(true);
     setColorControlsEnabled(true);
     textInput.hidden = false;
-    textInput.style.fontFamily = "'UploadedFont', sans-serif";
+    textInput.style.fontFamily = "'UploadedFont', 'MissingGlyph', sans-serif";
     textInput.style.textAlign = state.align; // caret follows the alignment
     applyVariationCSS();
     // The new font may be wider: without this the text would run off the

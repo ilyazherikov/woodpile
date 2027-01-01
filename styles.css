@@ -749,7 +749,7 @@ input:disabled {
   background: transparent;
   color: transparent;
   caret-color: var(--caret-color, #070707);
-  font-family: 'UploadedFont', sans-serif;
+  font-family: 'UploadedFont', 'MissingGlyph', sans-serif;
   /* font-size + line-height are set inline from TEXT_DEFAULTS on init,
      then kept in sync by the size / line-height sliders. */
   resize: none;
