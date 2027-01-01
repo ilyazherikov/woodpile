@@ -204,22 +204,25 @@ export function setBodyProperty(prop, value) {
 // (mx, my) = current cursor position; (vx, vy) = cursor velocity.
 // Force magnitude scales with cursor speed and config.mouseForceScale;
 // only bodies within config.brushSize px of the cursor are pushed.
+// Returns whether any body was.
 export function applyMouseForce(mx, my, vx, vy) {
-  if (!engine) return;
+  if (!engine) return false;
 
   const speed = Math.hypot(vx, vy);
-  if (speed < 0.01) return; // cursor essentially still
+  if (speed < 0.01) return false; // cursor essentially still
 
   const userScale = config.mouseForceScale;
   const radius = config.brushSize;
   const circle = shapeKind === 'circle';
   const k = circle ? CIRCLE_FORCE_K : FORCE_K;
 
+  let pushed = false;
   for (const body of bodies) {
     const dx = body.position.x - mx;
     const dy = body.position.y - my;
     const dist = Math.hypot(dx, dy);
     if (dist > radius) continue;
+    pushed = true;
 
     // Force scales with cursor speed, body mass (consistent accel
     // across differently sized lines), distance falloff, and the
@@ -238,6 +241,7 @@ export function applyMouseForce(mx, my, vx, vy) {
       { x: vx * scale, y: vy * scale }
     );
   }
+  return pushed;
 }
 
 // Return current state for rendering / export. x/y is the center.
