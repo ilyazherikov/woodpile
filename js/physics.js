@@ -6,7 +6,7 @@
 // read back positions/angles. All tuning flows through one config object.
 // =============================================================
 
-// Matter.js is loaded globally via CDN (window.Matter).
+// Matter.js is loaded globally from vendor/matter/ (window.Matter).
 const { Engine, Bodies, Body, Composite, Detector, Vertices } = Matter;
 
 // --- Module state -------------------------------------------------
