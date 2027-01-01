@@ -127,13 +127,43 @@ function drawPerfOverlay(p, bodyCount) {
 // rendered frame from draw() (no runner/timer).
 let physicsActive = false;
 
-// Undo/redo history for cursor interactions. One action = one drag
-// (mousePressed -> mouseReleased). pendingSnapshot holds the state
-// captured at press, committed to undoStack on release.
+// Undo/redo history of Step 2, shared by pushes and colour changes. A step
+// holds only what its action changed, as it was before:
+//   { bodies }        one drag (mousePressed -> mouseReleased)
+//   { bg, textColor } one colour choice (see "Colour steps" below)
+// so undoing a colour never moves the shapes, and the other way round.
 const undoStack = [];
 const redoStack = [];
 const HISTORY_LIMIT = 50;
-let pendingSnapshot = null;
+let pendingSnapshot = null; // bodies at press, committed on release
+let pendingPushed = false;  // did this drag touch any body?
+let pendingColors = null;   // colours before the choice in progress
+
+function pushStep(stack, step) {
+  stack.push(step);
+  if (stack.length > HISTORY_LIMIT) stack.shift();
+}
+function recordStep(step) {
+  pushStep(undoStack, step);
+  redoStack.length = 0; // a new action invalidates the redo branch
+}
+function clearHistory() {
+  undoStack.length = 0;
+  redoStack.length = 0;
+  pendingSnapshot = null;
+  pendingColors = null;
+}
+// Move one step from a stack to the other, applying it on the way.
+function applyStep(from, to) {
+  const step = from.pop();
+  if (step.bodies) {
+    pushStep(to, { bodies: captureState() });
+    restoreState(step.bodies);
+  } else {
+    pushStep(to, currentColors());
+    restoreColors(step);
+  }
+}
 
 // =========================================================
 // p5 sketch (instance mode so it cohabits with ES modules).
@@ -218,20 +248,20 @@ const sketch = (p) => {
     if (!physicsActive || !pendingSnapshot) return;
     const vx = p.mouseX - p.pmouseX;
     const vy = p.mouseY - p.pmouseY;
-    applyMouseForce(p.mouseX, p.mouseY, vx, vy);
+    if (applyMouseForce(p.mouseX, p.mouseY, vx, vy)) pendingPushed = true;
   };
 
   // Undo/redo drag boundaries: snapshot BEFORE the push at press,
-  // commit it to the undo stack at release.
+  // commit it to the undo stack at release. A press that pushed nothing
+  // (such as the click that closes the colour picker) is not a step.
   p.mousePressed = () => {
     if (!physicsActive || !mouseOnCanvas()) return;
     pendingSnapshot = captureState();
+    pendingPushed = false;
   };
   p.mouseReleased = () => {
     if (!physicsActive || !pendingSnapshot) return;
-    undoStack.push(pendingSnapshot);
-    if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
-    redoStack.length = 0; // a new action invalidates the redo branch
+    if (pendingPushed) recordStep({ bodies: pendingSnapshot });
     pendingSnapshot = null;
   };
 };
@@ -240,7 +270,7 @@ shared.p5 = new p5(sketch);
 initRecording(() => shared.p5.drawingContext.canvas);
 
 // =========================================================
-// Undo (Cmd/Ctrl+Z) / Redo (Cmd/Ctrl+Shift+Z) for drag actions.
+// Undo (Cmd/Ctrl+Z) / Redo (Cmd/Ctrl+Shift+Z) for pushes and colours.
 // Matches the physical key via e.code ('KeyZ'), not e.key, so it works
 // on non-Latin layouts (e.key is 'я' on Russian) and never throws on
 // synthetic keydowns (e.g. autofill) that carry no e.key.
@@ -251,25 +281,19 @@ window.addEventListener('keydown', (e) => {
   if (!physicsActive) return;
   if (e.target?.id === 'font-search') return; // keep the field's own text undo
 
-  if (e.shiftKey) {
-    // Redo
-    if (redoStack.length === 0) return;
+  // In a colour field the shortcut always means our history, never the
+  // browser's own undo of the typed characters.
+  if (e.target?.closest?.('.hex-input, .clr-picker')) e.preventDefault();
+
+  commitColorStep(); // a choice still in progress is the latest action
+  if (!e.shiftKey && discardUnfinishedColor()) {
     e.preventDefault();
-    const next = redoStack.pop();
-    // Save current state so this redo can be undone again.
-    undoStack.push(captureState());
-    if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
-    restoreState(next);
-  } else {
-    // Undo
-    if (undoStack.length === 0) return;
-    e.preventDefault();
-    const prev = undoStack.pop();
-    // Save current state so it can be redone.
-    redoStack.push(captureState());
-    if (redoStack.length > HISTORY_LIMIT) redoStack.shift();
-    restoreState(prev);
+    return;
   }
+  const [from, to] = e.shiftKey ? [redoStack, undoStack] : [undoStack, redoStack];
+  if (from.length === 0) return;
+  e.preventDefault();
+  applyStep(from, to);
 });
 
 // Cmd+Shift+.  / Cmd+Shift+,  nudge the font size by ±1px (Figma/Adobe).
@@ -802,7 +826,7 @@ expandBtn.addEventListener('click', async () => {
 function expandInto(items, shape) {
   applyModePhysicsSettings(); // per-mode Cursor force / Brush size
   initPhysics(items, physicsConfig, shape);
-  undoStack.length = 0; redoStack.length = 0; pendingSnapshot = null;
+  clearHistory();
   state.expanded = true;
   physicsActive = true;
 
@@ -825,7 +849,7 @@ function returnToStep1() {
   destroyPhysics();
   physicsActive = false;
   state.expanded = false;
-  undoStack.length = 0; redoStack.length = 0; pendingSnapshot = null;
+  clearHistory();
 
   textInput.hidden = false;
   textInput.style.textAlign = state.align; // re-sync caret with alignment
@@ -949,10 +973,65 @@ function applyText() {
   state.textColor = v; textSwatch.style.background = v;
   if (changed) currentMode().textColorChanged?.();
 }
-bgHex.addEventListener('input', applyBg);
-bgHex.addEventListener('change', applyBg);
-textHex.addEventListener('input', applyText);
-textHex.addEventListener('change', applyText);
+
+// ---- Colour steps (undo history, Step 2 only) ----
+// One step = everything between opening the picker and closing it, or, when
+// typing in a field without the picker, until Enter or leaving the field.
+let openHexField = null; // the field whose picker is open
+
+const currentColors = () => ({ bg: state.bgColor, textColor: state.textColor });
+
+// Same colour, however it's written (#ABC, #aabbcc, no #)?
+function sameColor(a, b) {
+  const [x, y] = [a, b].map((v) => {
+    const h = normalizeHex(v)?.slice(1).toLowerCase();
+    return h?.length === 3 ? [...h].map((c) => c + c).join('') : h;
+  });
+  return x !== undefined && x === y;
+}
+
+// Call before a colour changes: remembers the colours the step started from.
+function beginColorStep() {
+  if (physicsActive) pendingColors ??= currentColors();
+}
+// The choice is over: make it a step, unless it ended on the same colours.
+function commitColorStep() {
+  const before = pendingColors;
+  pendingColors = null;
+  if (!before) return;
+  if (sameColor(before.bg, state.bgColor) && sameColor(before.textColor, state.textColor)) return;
+  recordStep(before);
+}
+
+function restoreColors({ bg, textColor }) {
+  bgHex.value = bg;
+  textHex.value = textColor;
+  applyBg();
+  applyText();
+  openHexField?.click(); // an open picker re-reads the colour from its field
+}
+
+// Half-typed text that isn't a colour yet was never applied. Undo drops it
+// first, rather than the action before it. Returns whether there was any.
+function discardUnfinishedColor() {
+  const popupValue = openHexField && document.getElementById('clr-color-value')?.value;
+  const shown = openHexField === bgHex ? state.bgColor : state.textColor;
+  if (sameColor(bgHex.value, state.bgColor) && sameColor(textHex.value, state.textColor)
+    && (!openHexField || sameColor(popupValue, shown))) return false;
+  restoreColors(currentColors());
+  return true;
+}
+
+for (const [hexInput, apply] of [[bgHex, applyBg], [textHex, applyText]]) {
+  // While the picker is open, its 'close' ends the step. Coloris may still
+  // send the last value after that, followed by a 'change'.
+  const endTyping = () => { if (!openHexField) commitColorStep(); };
+  hexInput.addEventListener('input', () => { beginColorStep(); apply(); });
+  hexInput.addEventListener('change', () => { beginColorStep(); apply(); endTyping(); });
+  hexInput.addEventListener('blur', endTyping);
+  hexInput.addEventListener('open', () => { openHexField = hexInput; });
+  hexInput.addEventListener('close', () => { openHexField = null; commitColorStep(); });
+}
 
 // Active (picker-open) state. Coloris fires 'open'/'close' on the bound
 // input; mirroring them onto the wrapping .combined-input lets the CSS
