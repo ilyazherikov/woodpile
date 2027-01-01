@@ -904,11 +904,17 @@ function updateSelectionColor() {
 }
 
 // Coloris binds via the data-coloris attribute on each hex input (set in
-// the HTML), with data-coloris-format="hex" for output. No JS Coloris({})
-// config call — it throws on this build and the attribute alone is
-// sufficient. wrap defaults to true, so Coloris wraps each .hex-input in a
-// .clr-field with its own thumbnail button; we hide that thumbnail in CSS
-// and use the design's own square swatch as the trigger (below).
+// the HTML), with data-coloris-format="hex" for output. wrap defaults to
+// true, so Coloris wraps each .hex-input in a .clr-field with its own
+// thumbnail button; we hide that thumbnail in CSS and use the design's own
+// square swatch as the trigger (below).
+//
+// The canvas colours are opaque, so the opacity slider is switched off.
+// Coloris builds its popup on DOMContentLoaded, which fires after this
+// module runs: a config call made any earlier throws.
+document.addEventListener('DOMContentLoaded', () => {
+  window.Coloris?.({ alpha: false });
+});
 
 // Shared appliers: normalize -> set state -> paint swatch. Bound to BOTH
 // 'input' (live as the user picks / types) and 'change' (Coloris fires this
